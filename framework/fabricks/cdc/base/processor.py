@@ -455,7 +455,9 @@ class Processor(Generator):
         # projected rows once under a stable global temp view; lazy, so the scan runs inside the merge query's own job.
         short_name = f"{self.qualified_name}__current"
         sql = fix_sql(environment.get_template("ctes/current.sql.jinja").render(**context))
-        self.spark.sql(f"uncache table if exists global_temp.{short_name}")
+        # not `uncache table if exists`: a missing global temp view falls through to the default catalog, which
+        # fails when that is a disabled hive_metastore; dropping the view also uncaches it
+        self.spark.catalog.dropGlobalTempView(short_name)
         view = create_or_replace_global_temp_view(short_name, self.spark.sql(sql), job=self)
         self.spark.sql(f"cache lazy table {view}")
         return view
