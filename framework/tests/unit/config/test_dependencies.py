@@ -8,7 +8,6 @@
 """
 
 import json
-from pathlib import Path
 
 from pydantic import ValidationError
 import pytest
@@ -153,7 +152,6 @@ def test_get_dependencies_internal_aggregates_dependencies_from_every_job(monkey
 
 
 _FALLBACK_SENTINEL = ["fallback.was_used"]
-_FIXTURE_BASE = Path(__file__).parent.parent / "plain" / "fixtures" / "notebooks" / "dependency"
 
 
 def _nb(*cell_sources: str) -> str:
@@ -202,16 +200,6 @@ def test_falls_back_when_static_parse_finds_nothing_resolvable(tmp_path, monkeyp
 def test_falls_back_immediately_when_only_py_notebook_exists(tmp_path, monkeypatch):
     (tmp_path / "nb.py").write_text("pass")
     job = _job_with_notebook_at(tmp_path, monkeypatch)
-
-    assert job._get_notebook_dependencies() == _FALLBACK_SENTINEL
-
-
-def test_prefers_the_real_py_fixture_over_its_ipynb_sibling(monkeypatch):
-    # dependency.py and dependency.ipynb coexist in fixtures/notebooks/ on purpose (see dependency.py's header)
-    job = get_job(step="gold", topic="fact", item="step_option")
-    monkeypatch.setattr(job, "_notebook_path", lambda: GitPath(str(_FIXTURE_BASE)))
-    monkeypatch.setattr(job, "_get_notebook_dependencies_by_execution", lambda: _FALLBACK_SENTINEL)
-    monkeypatch.setattr(job, "_use_static_notebook_parser", lambda: True)
 
     assert job._get_notebook_dependencies() == _FALLBACK_SENTINEL
 

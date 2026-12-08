@@ -90,7 +90,8 @@ class JobChecker:
 
     def post_run_unchanged(self, version_before_run: int) -> None:
         current_version = self.job.table.get_last_version()
-        if current_version == version_before_run:
+        # lower: the table was recreated during the run (e.g. register-mode bronze rewritten externally)
+        if current_version <= version_before_run:
             return  # nothing written this run (e.g. Bronze register mode) -- nothing to judge
 
         if not self._rows_affected_since(current_version - version_before_run):

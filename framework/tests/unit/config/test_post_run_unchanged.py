@@ -84,3 +84,13 @@ def test_every_commit_since_the_run_started_is_inspected():
     checker.post_run_unchanged(3)
 
     assert table.history_limits == [3], "versions 4, 5 and 6 were written during the run"
+
+
+def test_version_going_backwards_is_not_judged():
+    # the table was recreated during the run (e.g. a register-mode bronze rewritten externally),
+    # so its history restarted below version_before_run; `describe history limit -135` is invalid SQL
+    checker, table = _checker(last_version=0, metrics=[])
+
+    checker.post_run_unchanged(135)
+
+    assert table.history_limits == [], "a recreated table must not be judged by its history"
