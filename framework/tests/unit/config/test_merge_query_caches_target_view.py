@@ -1,7 +1,7 @@
 """https://github.com/fabricks-framework/fabricks/issues/202:
 the merge query caches the batch-relevant target subset under a stable global temp view, so every `__current`
-consumer reads it once instead of re-scanning storage. Checks the plumbing with a mocked session: one uncache,
-one cache, and a final query on the cached view. The scan-count proof is
+consumer reads it once instead of re-scanning storage. Checks the plumbing with a mocked session: the old view is
+dropped, the new one cached once, and the final query reads the cached view. The scan-count proof is
 tests/spark/apache/test_merge_query_target_scan_count.py.
 """
 
@@ -28,15 +28,18 @@ def test_update_query_targets_the_cached_view_not_the_raw_table():
     )
 
     calls = sql_statements(spark)
-    uncache_calls = [c for c in calls if c.strip().lower().startswith("uncache table")]
     cache_calls = [c for c in calls if re.match(_CACHE, c, re.IGNORECASE)]
-    assert len(uncache_calls) == 1, f"expected exactly one uncache, got:\n{calls}"
     assert len(cache_calls) == 1, f"expected exactly one cache, got:\n{calls}"
-    assert calls.index(uncache_calls[0]) < calls.index(cache_calls[0]), (
-        "the stale view must be dropped before recaching"
-    )
+    # `uncache table if exists global_temp.<missing view>` falls through to the session's default catalog, which
+    # fails with UC_HIVE_METASTORE_DISABLED_EXCEPTION when that is a disabled hive_metastore
+    assert not [c for c in calls if "uncache" in c.lower()], f"must not uncache through SQL:\n{calls}"
 
     view = _cache_view(cache_calls[0])
+    names = [c[0] for c in spark.mock_calls]
+    drop = names.index("catalog.dropGlobalTempView")
+    assert spark.catalog.dropGlobalTempView.call_args.args == (view.removeprefix("global_temp."),)
+    cache = next(i for i, c in enumerate(spark.mock_calls) if c[0] == "sql" and c.args[0] == cache_calls[0])
+    assert drop < cache, "the stale view must be dropped (which uncaches it) before recaching"
     assert view.startswith("global_temp."), view
     assert view.endswith("__current"), view
     assert view.removeprefix("global_temp.") in sql, f"final query does not read the cached view {view}:\n{sql}"
