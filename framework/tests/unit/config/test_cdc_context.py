@@ -469,3 +469,31 @@ def test_silver_stream_update_probe_has_no_watermark_check():
     job.build_cdc_context(_FakeDF(columns=["id", "__key"]))
 
     assert "coalesce(" not in " ".join(job.spark.sql.call_args[0][0].split()).lower()
+
+
+def _with_step_historize_daily(job, value):
+    step_conf = job.step_conf
+    job.base_step_conf = step_conf.model_copy(
+        update={"options": step_conf.options.model_copy(update={"historize_daily": value})}
+    )
+    return job
+
+
+@pytest.mark.parametrize(
+    ("change_data_capture", "job_value", "step_value", "expected"),
+    [
+        pytest.param("scd2", True, None, True, id="job-true"),
+        pytest.param("scd2", None, True, True, id="step-fallback"),
+        pytest.param("scd2", False, True, None, id="job-false-wins"),
+        pytest.param("scd2", None, None, None, id="unset"),
+        pytest.param("scd1", None, True, None, id="step-ignored-outside-scd2"),
+    ],
+)
+def test_gold_historize_daily_job_wins_and_step_defaults_scd2(change_data_capture, job_value, step_value, expected):
+    job = _with_step_historize_daily(
+        _gold_job(mode="update", change_data_capture=change_data_capture, historize_daily=job_value), step_value
+    )
+
+    context = job.build_cdc_context(_FakeDF(columns=["__key", "id", "__timestamp"]))
+
+    assert context.get("historize_daily") is expected

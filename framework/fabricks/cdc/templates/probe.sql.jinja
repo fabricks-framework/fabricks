@@ -28,12 +28,12 @@
         select array_join(collect_list(slices), ' or ') as slices, array_join(collect_list(sources), ' or ') as sources
         from
             (
-                select {{ slice_row('>', "coalesce(t.__latest, cast('0001-01-01' as timestamp))", 's.__source') }}
+                select {{ slice_row('>=' if historize_daily else '>', "coalesce(t.__latest, cast('0001-01-01' as timestamp))", 's.__source') }}
                 from __sources s
                 left join __latest t on s.__source = t.__source
             )
     {% else %}
-        select {{ slice_row('>', "coalesce(max(" ~ timestamp_col ~ "), cast('0001-01-01' as timestamp))") }}
+        select {{ slice_row('>=' if historize_daily else '>', "coalesce(max(" ~ timestamp_col ~ "), cast('0001-01-01' as timestamp))") }}
         from {{ tgt }}
     {% endif %}
 {% elif slice == "latest" %}

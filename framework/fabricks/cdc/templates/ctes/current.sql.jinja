@@ -21,9 +21,25 @@ select
         {% endif %}
     {% endfor %}
 from {{ tgt }} t
+{% if historize_daily %}
+    -- the last loaded day is replaced, so current is the state before that day
+    inner join
+        (
+            select {% if has_source %} __source as __daily_source, {% endif %} max(__valid_from) as __daily_day
+            from {{ tgt }}
+            {% if has_source %} group by __source {% endif %}
+        ) h
+        {% if has_source %} on t.__source == h.__daily_source {% else %} on true {% endif %}
+{% endif %}
 where
     true
-    {% if cdc == "scd2" %} and __is_current {% endif %}
+    {% if cdc == "scd2" %}
+        {% if historize_daily %}
+            and __valid_from < __daily_day
+            and (__is_current or __valid_to == __daily_day - interval 1 second)
+        {% else %} and __is_current
+        {% endif %}
+    {% endif %}
     {% if cdc == "scd1" %} {% if soft_delete %} and __is_current {% endif %} {% endif %}
     {% if sources %} and ({{ sources }}) {% endif %}
     {% if update_where %} and {{ update_where }} {% endif %}

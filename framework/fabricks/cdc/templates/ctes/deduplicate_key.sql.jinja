@@ -5,6 +5,7 @@
             row_number() over (
                 partition by {% if has_source %} __source, {% endif %} __key, __timestamp
                 order by
+                    {% if historize_daily %} __daily_timestamp desc, {% endif %}
                     /* prioritize delete over upsert */
                     __operation asc,
                     {% if has_order_by %} {% for o in order_duplicate_by %} {{ o }}, {% endfor %} {% endif %}

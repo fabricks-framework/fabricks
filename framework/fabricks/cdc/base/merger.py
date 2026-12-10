@@ -37,7 +37,8 @@ class Merger(Processor):
         if isinstance(keys, str):
             keys = [keys]
 
-        columns = [c for c in columns if c not in ["__merge_condition", "__merge_key"]]
+        has_historize_daily = "__daily_day" in columns
+        columns = [c for c in columns if c not in ["__merge_condition", "__merge_key", "__daily_day"]]
         fields = [c for c in columns if not c.startswith("__")]
         where = kwargs.get("update_where") if self.table.rows > 0 else None
         soft_delete = "__is_deleted" in columns
@@ -76,6 +77,7 @@ class Merger(Processor):
             "has_metadata": has_metadata,
             "has_timestamp": has_timestamp,
             "where": where,
+            "has_historize_daily": has_historize_daily,
         }
 
     def get_merge_query(self, src: DataFrame | str, fix: bool | None = True, **kwargs: Any) -> str:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline

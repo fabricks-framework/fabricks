@@ -163,3 +163,66 @@ def test_gold_same_day_rerun_with_added_timestamp_is_skipped(local_spark, cdc, f
         run("changed")
 
     assert "changed" not in [row.name for row in job.table.dataframe.collect()]
+
+
+def test_gold_scd2_historize_daily_keeps_latest_snapshot_per_day(local_spark):
+    # historize_daily keeps one version per key and day (the day's latest snapshot) and a rerun replaces the day
+    job = get_job(step="gold", topic="cdc", item="historize_daily")
+    columns = ["__key", "name", "__operation", "__timestamp"]
+    run1 = [
+        ("a", "a1", "upsert", "2024-01-01 09:00:00"),
+        ("a", "a2", "upsert", "2024-01-01 15:00:00"),
+        ("a", "a3", "upsert", "2024-01-02 10:00:00"),
+        ("b", "b1", "upsert", "2024-01-01 09:00:00"),
+        ("b", "bx", "upsert", "2024-01-01 12:00:00"),
+        ("b", "b1", "upsert", "2024-01-01 18:00:00"),
+        ("d", "d1", "upsert", "2024-01-01 09:00:00"),
+    ]
+    run2 = [
+        *run1,
+        ("a", "a4", "upsert", "2024-01-02 18:00:00"),
+        ("b", "b2", "upsert", "2024-01-02 09:00:00"),
+        ("d", "d1", "delete", "2024-01-02 09:00:00"),
+    ]
+    run3 = [*run2, ("a", "a2", "upsert", "2024-01-02 20:00:00"), ("d", "d1", "upsert", "2024-01-02 12:00:00")]
+
+    def history():
+        # cast in Spark: collect() converts to the Python process timezone, which may differ from the session's
+        rows = job.table.dataframe.selectExpr(
+            "__key", "name", "string(__valid_from)", "string(__valid_to)", "__is_current", "__is_deleted"
+        )
+        return sorted(tuple(r) for r in rows.collect())
+
+    job.for_each_batch(local_spark.createDataFrame(run1, columns))
+    assert history() == [
+        ("a", "a2", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("a", "a3", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("b", "b1", "2024-01-01 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("d", "d1", "2024-01-01 00:00:00", "9999-12-31 00:00:00", True, False),
+    ], "one version per key and day, the latest snapshot of the day wins"
+
+    job.for_each_batch(local_spark.createDataFrame(run2, columns))
+    assert history() == [
+        ("a", "a2", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("a", "a4", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("b", "b1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("b", "b2", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("d", "d1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, True),
+    ], "a later snapshot of an already loaded day replaces that day's version"
+
+    def operations():
+        return [r.operation for r in local_spark.sql(f"describe history {job.table}").collect()]
+
+    before = operations()
+    job.for_each_batch(local_spark.createDataFrame(run3, columns))
+    assert operations()[: -len(before)] == ["MERGE"], "rewinding the day and applying the batch is one commit"
+    incremental = history()
+    assert incremental == [
+        ("a", "a2", "2024-01-01 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("b", "b1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("b", "b2", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("d", "d1", "2024-01-01 00:00:00", "9999-12-31 00:00:00", True, False),
+    ], "a day whose latest snapshot equals the previous day leaves no version"
+
+    job.for_each_batch(local_spark.createDataFrame(run3, columns), reload=True)
+    assert history() == incremental, "a reload rebuilds the same daily history"
