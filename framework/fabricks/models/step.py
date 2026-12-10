@@ -1,6 +1,6 @@
 """Step configuration models."""
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from fabricks.models.common import BaseInvokerOptions, ExtenderOptions, SparkOptions
 from fabricks.models.config import config
@@ -66,6 +66,9 @@ class GoldOptions(StepOptions):
 
     schema_drift: bool | None = None
     metadata: bool | None = None
+    historize_daily: bool | None = Field(
+        default=None, description="Default historize_daily for the step's scd2 jobs; a job's own value wins."
+    )
 
 
 class Step(BaseModel):

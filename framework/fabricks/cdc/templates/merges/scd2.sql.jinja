@@ -12,9 +12,32 @@
   t.{{ k }} <=> s.{{ k }} and
     {% endfor %}
 {% endif %}
-  and t.__is_current 
+{% if has_historize_daily %}
+  and if(
+    s.__merge_condition in ('rewind', 'reopen'),
+    t.__valid_from == s.__valid_from,
+    t.__valid_from < s.__daily_day
+    and (t.__is_current or t.__valid_to == s.__daily_day - interval 1 second)
+  )
+{% else %}
+  and t.__is_current
+{% endif %}
 {% if has_source %}
-  and t.__source == s.__source 
+  and t.__source == s.__source
+{% endif %}
+{% if has_historize_daily %}
+  when matched
+  and __merge_condition == 'rewind' then
+  delete
+  when matched
+  and __merge_condition == 'reopen' then
+  update
+  set
+    __valid_to = cast('9999-12-31' as timestamp),
+    __is_current = True,
+{% if soft_delete %}
+    __is_deleted = False,
+{% endif %}
 {% endif %}
   when matched
   and __merge_condition == 'update' then

@@ -142,6 +142,10 @@ keys from different feeds don't collide into one row.
   sentinel low date; leave unset/true for normal "since forever"
   semantics on the first version. On silver, this is always on and the
   option is ignored if set — silver SCD2 doesn't read it at all.
+- `historize_daily: true` (**gold only**, SCD2) — one version per key and
+  day, the day's latest snapshot. Each update MERGE also rewinds the last
+  loaded day (deletes its versions, reopens the ones they closed) and
+  reloads it (one commit), so the source must still hold that whole day.
 
 ## Distributing SCD1 To An External System
 
