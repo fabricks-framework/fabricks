@@ -40,8 +40,8 @@ class Merger(Processor):
         if isinstance(keys, str):
             keys = [keys]
 
-        has_historize_daily = "__daily_day" in columns
-        columns = [c for c in columns if c not in ["__merge_condition", "__merge_key", "__daily_day"]]
+        has_historize_daily = bool(kwargs.get("historize_daily"))
+        columns = [c for c in columns if c not in ["__merge_condition", "__merge_key"]]
         fields = [c for c in columns if not c.startswith("__")]
         where = kwargs.get("update_where") if self.table.rows > 0 else None
         soft_delete = "__is_deleted" in columns

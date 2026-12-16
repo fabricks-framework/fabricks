@@ -130,8 +130,9 @@ class GoldOptions(BaseOptions):
     historize_daily: bool | None = Field(
         default=None,
         description=(
-            "scd2 only: keep one version per key and day, the key's last operation of the day. "
-            "An incremental run whose delta re-delivers the last loaded day replaces that day in the same merge."
+            "scd2 only: keep one version per key and day, the key's last operation of the day, with DATE validity "
+            "and an inclusive __valid_to. An incremental run delivers the latest loaded day again: "
+            "a version starting that day changes in place."
         ),
     )
     persist_last_timestamp: bool | None = None

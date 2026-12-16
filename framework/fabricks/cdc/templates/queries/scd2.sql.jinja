@@ -21,8 +21,14 @@ __scd2 as (
     select
         *,
         __timestamp as __valid_from,
-        coalesce(__scd2_next_timestamp - interval 1 second, cast('9999-12-31' as timestamp)) as __valid_to,
-        __operation <> 'delete' and __valid_to <=> '9999-12-31' as __is_current,
+        {% if historize_daily %}
+            -- DATE columns, __valid_to is the last day of the version
+            coalesce(date_sub(__scd2_next_timestamp, 1), cast('9999-12-31' as date)) as __valid_to,
+            __operation <> 'delete' and __valid_to <=> cast('9999-12-31' as date) as __is_current,
+        {% else %}
+            coalesce(__scd2_next_timestamp - interval 1 second, cast('9999-12-31' as timestamp)) as __valid_to,
+            __operation <> 'delete' and __valid_to <=> '9999-12-31' as __is_current,
+        {% endif %}
         __operation == 'delete' or __scd2_next_operation <=> 'delete' as __is_deleted
     from __scd2_base
 ),
@@ -34,7 +40,7 @@ __scd2 as (
                 * except (__valid_from),
                 if(
                     __valid_from == min(__valid_from) over (partition by null),
-                    cast('1900-01-01' as timestamp),
+                    cast('1900-01-01' as {{ 'date' if historize_daily else 'timestamp' }}),
                     __valid_from
                 ) as __valid_from
             from __complete
@@ -62,9 +68,23 @@ __scd2 as (
                 and s.__scd2_rn == 1
         ),
     {% endif %}
+    {% if historize_daily and has_rows %}
+        -- a day is loaded again when the delta re-delivers it: the key's version starting that day changes in place
+        __scd2_daily_state as (
+            select
+                s.*,
+                c.__key is not null as __has_current,
+                coalesce(c.__timestamp <=> s.__valid_from, false) as __in_place
+            from __scd2_no_fake_update s
+            left join
+                {{ current_view }} c on s.__key == c.__key
+                {% if has_source %} and s.__source == c.__source {% endif %}
+        ),
+    {% endif %}
     __merge_condition as (
         select s.*, if(__merge_condition == 'insert', null, __key) as __merge_key, o.__merge_condition
-        {% if has_rows %} from __scd2_no_fake_update s
+        {% if historize_daily and has_rows %} from __scd2_daily_state s
+        {% elif has_rows %} from __scd2_no_fake_update s
         {% else %} from __scd2 s
         {% endif %}
         inner join
@@ -75,11 +95,48 @@ __scd2 as (
                     select 'upsert' as __operation, 'update' as __merge_condition
                     union all
                     select 'delete' as __operation, 'delete' as __merge_condition
+                    {% if historize_daily %}
+                        union all
+                        select 'upsert' as __operation, 'update_in_place' as __merge_condition
+                        union all
+                        select 'delete' as __operation, 'delete_in_place' as __merge_condition
+                        {% if soft_delete %}
+                            union all
+                            select 'delete' as __operation, 'flag_deleted' as __merge_condition
+                            union all
+                            select 'upsert' as __operation, 'unflag_deleted' as __merge_condition
+                        {% endif %}
+                    {% endif %}
                 {% endif %}
             ) o
             on s.__operation = o.__operation
-        -- only the first record can be an update or a delete
-        where (s.__scd2_rn == 1 and o.__merge_condition in ('update', 'delete')) or o.__merge_condition == 'insert'
+        {% if historize_daily and has_rows %}
+            -- only the first record can change the target, in place when the current version starts on its day
+            where
+                case o.__merge_condition
+                    when 'insert'
+                    then not (s.__scd2_rn == 1 and s.__in_place)
+                    when 'update'
+                    then s.__scd2_rn == 1 and not s.__in_place
+                    when 'delete'
+                    then s.__scd2_rn == 1 and not s.__in_place
+                    when 'update_in_place'
+                    then s.__scd2_rn == 1 and s.__in_place
+                    when 'delete_in_place'
+                    then s.__scd2_rn == 1 and s.__in_place
+                    {% if soft_delete %}
+                        when 'flag_deleted'
+                        then s.__scd2_rn == 1 and s.__in_place
+                        -- deleted earlier the same day, sent again now: the key has no current version
+                        when 'unflag_deleted'
+                        then s.__scd2_rn == 1 and not s.__has_current
+                    {% endif %}
+                end
+        {% else %}
+            -- only the first record can be an update or a delete
+            where
+                (s.__scd2_rn == 1 and o.__merge_condition in ('update', 'delete')) or o.__merge_condition == 'insert'
+        {% endif %}
     ),
     {% if correct_valid_from %}
         __correct_valid_from as (
@@ -87,55 +144,19 @@ __scd2 as (
                 * except (__valid_from),
                 if(
                     __valid_from == min(__valid_from) over (partition by null),
-                    cast('1900-01-01' as timestamp),
+                    cast('1900-01-01' as {{ 'date' if historize_daily else 'timestamp' }}),
                     __valid_from
                 ) as __valid_from
             from __merge_condition
-        ),
-    {% endif %}
-    {% if daily_days %}
-        __daily_day as ({{ daily_days }}),
-        -- a rewound day is replaced: its versions go, and the versions they closed reopen unless this batch closes
-        -- them again
-        __daily_rewind as (
-            select
-                t.__key as __merge_key,
-                if(t.__valid_from == h.__daily_day, 'rewind', 'reopen') as __merge_condition,
-                h.__daily_day,
-                {% for output in outputs %}
-                    {% if output in ["__key", "__valid_from", "__source"] %} t.`{{ output }}`,
-                    {% else %} null as `{{ output }}`,
-                    {% endif %}
-                {% endfor %}
-            from {{ tgt }} t
-            inner join
-                __daily_day h
-                {% if has_source %} on t.__source == h.__daily_source {% else %} on true {% endif %}
-            left anti join
-                __merge_condition c
-                on t.__key == c.__key
-                {% if has_source %} and t.__source == c.__source {% endif %}
-                and c.__merge_condition in ('update', 'delete')
-                and t.__valid_from <> h.__daily_day
-            where t.__valid_from == h.__daily_day or t.__valid_to == h.__daily_day - interval 1 second
         ),
     {% endif %}
     __final as (
         select
             __merge_key,
             __merge_condition,
-            {% if daily_days %} __daily_day, {% endif %}
             {% for output in outputs %} `{{ output }}`, {% endfor %}
         {% if correct_valid_from %} from __correct_valid_from
         {% else %} from __merge_condition
-        {% endif %}
-        {% if daily_days %}
-            left join
-                __daily_day
-                {% if has_source %} on __source == __daily_source {% else %} on true {% endif %}
-            union all
-            select *
-            from __daily_rewind
         {% endif %}
     )
 {% endif %}

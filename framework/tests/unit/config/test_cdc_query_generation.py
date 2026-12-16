@@ -184,7 +184,7 @@ def test_get_merge_query_scd2_always_closes_versions_and_never_deletes():
     assert "`__is_current` = FALSE" in " ".join(sql.split())
 
 
-def _historize_daily_statements(columns, daily_days):
+def _historize_daily_sql(columns, *, soft_delete=True):
     spark = fake_spark()
 
     def _sql(sql: str) -> MagicMock:
@@ -192,44 +192,60 @@ def _historize_daily_statements(columns, daily_days):
         if sql.strip().lower().startswith("select count(*)"):
             result.collect.return_value = [[10]]
         elif "slices" in sql.lower():
-            sources = "t.__source == 'x'" if "__source" in columns else None
-            result.collect.return_value = [
-                Row(slices="( s.__timestamp >= '2024-01-02' )", sources=sources, daily_days=daily_days)
-            ]
+            result.collect.return_value = [Row(slices="( s.__timestamp >= '2024-01-02' )", sources=None)]
         return result
 
     spark.sql.side_effect = _sql
-    sql = _cdc(SCD2, spark=spark).get_query(src(list(columns), is_empty=False), mode="update", historize_daily=True)
-    statements = [c.args[0] for c in spark.sql.call_args_list]
-    probe = next(s for s in statements if "slices" in s.lower())
-    current = next(s for s in statements if "__daily" in s and "slices" not in s.lower()) if daily_days else None
-    return " ".join(probe.split()), " ".join(sql.split()), current
+    sql = _cdc(SCD2, spark=spark).get_query(
+        src(list(columns), is_empty=False), mode="update", historize_daily=True, soft_delete=soft_delete
+    )
+    probe = next(c.args[0] for c in spark.sql.call_args_list if "slices" in c.args[0].lower())
+    return " ".join(probe.split()), " ".join(sql.split())
 
 
-def test_get_query_historize_daily_rewinds_only_a_redelivered_day():
-    day = "select cast('2024-01-02 00:00:00' as timestamp) as __daily_day"
-
-    probe, rewound, current = _historize_daily_statements(("__key", "name", "__operation", "__timestamp"), day)
-    assert "`__redelivered`" in probe, "the probe must check the delta for the last loaded day"
-    assert "`__daily_rewind`" in rewound
-    assert current is not None, "the current view must step back to the state before the rewound day"
-
-    _, plain, _ = _historize_daily_statements(("__key", "name", "__operation", "__timestamp"), None)
-    assert "`__daily_rewind`" not in plain, "a delta without the last loaded day must not rewind it"
-    assert "`__daily` AS (" in plain, "the day is still truncated after rectify"
+_DAILY_COLUMNS = ("__key", "name", "__operation", "__timestamp")
 
 
-def test_get_query_historize_daily_truncates_the_day_after_rectify():
-    _, sql, _ = _historize_daily_statements(("__key", "name", "__operation", "__timestamp"), None)
+def test_get_query_historize_daily_validity_is_a_date_closed_the_day_before():
+    _, sql = _historize_daily_sql(_DAILY_COLUMNS)
+
+    scd2 = sql.split("`__scd2` AS (")[1].split("`__merge_condition` AS (")[0].lower().replace("`", "")
+    assert "date_add(__scd2_next_timestamp, 1 * -1)" in scd2  # sqlglot spells date_sub that way
+    assert "interval" not in scd2, "no second arithmetic on the historize_daily path"
+    assert "as timestamp" not in scd2
+
+
+def test_get_query_historize_daily_takes_the_day_after_rectify_and_has_no_rewind():
+    probe, sql = _historize_daily_sql(_DAILY_COLUMNS)
 
     assert sql.index("`__rectified` AS (") < sql.index("`__daily` AS ("), "rectify must see every intra-day reload"
-    assert "DATE_TRUNC" not in sql[: sql.index("`__rectified` AS (")].upper()
+    assert "__daily_rewind" not in sql
+    assert "__daily_day" not in sql
+    assert "__redelivered" not in probe
+    assert "daily_days" not in probe
+    assert "s.__timestamp >=" in probe, "the latest loaded day is delivered again"
 
 
-def test_get_query_historize_daily_per_source_renders():
-    day = "select 'x' as __daily_source, cast('2024-01-02 00:00:00' as timestamp) as __daily_day"
+def test_get_query_historize_daily_emits_in_place_and_soft_delete_conditions():
+    _, soft = _historize_daily_sql(_DAILY_COLUMNS)
+    _, hard = _historize_daily_sql(_DAILY_COLUMNS, soft_delete=False)
 
-    probe, sql, current = _historize_daily_statements(("__source", "__key", "name", "__operation", "__timestamp"), day)
-    assert "`__redelivered`" in probe
-    assert "`__daily_rewind`" in sql
-    assert "__daily_source" in current
+    for condition in ("update_in_place", "delete_in_place"):
+        assert f"'{condition}'" in soft
+        assert f"'{condition}'" in hard
+    for condition in ("flag_deleted", "unflag_deleted"):
+        assert f"'{condition}'" in soft
+        assert f"'{condition}'" not in hard, "nothing to flag without soft delete"
+
+
+def test_get_merge_query_historize_daily_matches_each_condition_to_one_target_row():
+    columns = [*_COLUMNS, "__valid_from", "__valid_to", "__is_current", "__is_deleted", "name"]
+    cdc = _merge_cdc(SCD2)
+
+    sql = " ".join(cdc.get_merge_query(_merge_src(columns), historize_daily=True).split())
+
+    assert "date_add(`s`.`__valid_from`, 1 * -1)" in sql
+    assert "INTERVAL" not in sql.upper()
+    for condition in ("delete_in_place", "update_in_place", "flag_deleted", "unflag_deleted"):
+        assert f"'{condition}'" in sql
+    assert "WHEN MATCHED AND `__merge_condition` = 'delete_in_place' THEN delete" in sql

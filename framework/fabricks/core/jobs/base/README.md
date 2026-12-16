@@ -558,11 +558,11 @@ When `True` and using SCD2, sets the `__valid_from` timestamp of the earliest re
 **Type:** `Optional[bool]`
 **Default:** `None`
 
-SCD2 only. When `True`, keeps one version per key and day: the key's last operation of the day (a delete included). Intra-day changes are dropped, and a day whose last state equals the previous version adds no version. Days follow the Spark session timezone.
+SCD2 only. When `True`, keeps one version per key and day: the key's last operation of the day (a delete included). `__valid_from` and `__valid_to` are `DATE` columns and `__valid_to` is inclusive (the next version's day minus one day; open end `9999-12-31`). Intra-day changes are dropped, and a day whose last state equals the previous version adds no version. Days follow the Spark session timezone.
 
 The day is taken after rectify, so a key missing from the day's last `reload` snapshot is deleted that day. A key that simply stops appearing in a plain snapshot is not deleted, as in any update: deletes need explicit `delete` rows or `reload` snapshots.
 
-In `mode: update`, a run whose delta re-delivers the last loaded day (per `__source`) replaces that day in the same MERGE: it deletes the day's versions, reopens the versions they closed unless the batch closes them again, and reloads the day. A rerun on the same day, or a later run that sees more snapshots of that day, therefore replaces the day's version. A delta without that day leaves it untouched and applies as a plain update. Existing tables are only compacted by a full reload.
+In `mode: update`, a run reads from the latest loaded day (per `__source`; a delete counts as loaded that day) and nothing before it. For a key whose current version starts on that day, an upsert updates the version in place and a delete removes it (with soft delete the previous version, closed the day before, is flagged `__is_deleted`). A key deleted and sent again the same day gets that flag cleared and a new version from the day. For any other key a new day closes the current version the day before and inserts. A delta without the latest day changes nothing.
 
 Can also be set on the gold step (`options.historize_daily`) as the default for its scd2 jobs; a job's own value wins.
 

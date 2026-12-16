@@ -21,24 +21,10 @@ select
         {% endif %}
     {% endfor %}
 from {{ tgt }} t
-{% if daily_days %}
-    -- a rewound day is replaced, so its source's current is the state before that day
-    left join
-        ({{ daily_days }}) h
-        {% if has_source %} on t.__source == h.__daily_source {% else %} on true {% endif %}
-{% endif %}
 where
     true
     {% if cdc == "scd2" %}
-        {% if daily_days %}
-            and if(
-                h.__daily_day is null,
-                __is_current,
-                __valid_from < h.__daily_day
-                and (__is_current or __valid_to == h.__daily_day - interval 1 second)
-            )
-        {% else %} and __is_current
-        {% endif %}
+        and __is_current
     {% endif %}
     {% if cdc == "scd1" %} {% if soft_delete %} and __is_current {% endif %} {% endif %}
     {% if sources %} and ({{ sources }}) {% endif %}

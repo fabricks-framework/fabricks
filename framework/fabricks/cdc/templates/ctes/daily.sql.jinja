@@ -1,17 +1,17 @@
-{# historize_daily: one row per key and day, the day's last operation. Runs after rectify so that rectify still
-   sees every intra-day reload, and a key missing from the day's last reload is deleted that day. #}
+{# historize_daily: one row per key and day, the day's last operation, the day as a DATE. Runs after rectify so that
+   rectify still sees every intra-day reload, and a key missing from the day's last reload is deleted that day. #}
 __daily_rn as (
     select
         *,
         row_number() over (
-            partition by {% if has_source %} __source, {% endif %} __key, date_trunc('day', __timestamp)
+            partition by {% if has_source %} __source, {% endif %} __key, cast(__timestamp as date)
             -- prioritize delete over upsert
             order by __timestamp desc, __operation asc
         ) as __daily_rn
     from {{ parent_daily }}
 ),
 __daily as (
-    select * except (__timestamp, __daily_rn), date_trunc('day', __timestamp) as __timestamp
+    select * except (__timestamp, __daily_rn), cast(__timestamp as date) as __timestamp
     from __daily_rn
     where __daily_rn == 1
 ),

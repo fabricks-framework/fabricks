@@ -28,6 +28,16 @@ def _get_overwrite(inputs: list[str], *, truncate_as_reload: bool, **add: Any) -
     return overwrite
 
 
+def _probe_timestamp_col(context: dict) -> str:
+    if context["cdc"] != "scd2":
+        return "__timestamp"
+    if context.get("historize_daily"):
+        # a delete leaves no version starting that day, only the one it closed the day before
+        open_end = "cast('9999-12-31' as date)"
+        return f"greatest(__valid_from, if(__valid_to < {open_end}, date_add(__valid_to, 1), __valid_from))"
+    return "__valid_from"
+
+
 def _get_parents(
     slice: str | None,
     rectify: bool | None,
@@ -316,7 +326,6 @@ class Processor(Generator):
             "soft_delete": soft_delete,
             "correct_valid_from": correct_valid_from,
             "historize_daily": historize_daily,
-            "daily_days": None,
             # overwrite
             "overwrite": overwrite,
             # cast
@@ -434,9 +443,8 @@ class Processor(Generator):
             has_source=context["has_source"],
             src_ref=self._probe_source_ref(context),
             tgt=context["tgt"],
-            timestamp_col="__valid_from" if context["cdc"] == "scd2" else "__timestamp",
+            timestamp_col=_probe_timestamp_col(context),
             historize_daily=context.get("historize_daily"),
-            has_src_timestamp="__timestamp" in context["inputs"] and not context["add_timestamp"],
         )
 
     def fix_context(self, context: dict, fix: bool | None = True, **_kwargs: Any) -> dict:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
@@ -458,9 +466,6 @@ class Processor(Generator):
         if context.get("has_source"):
             assert row.sources, "no sources found"
             context["sources"] = row.sources
-
-        if context.get("historize_daily"):
-            context["daily_days"] = row.daily_days or None
 
         return context
 
