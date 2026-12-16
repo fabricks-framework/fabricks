@@ -25,7 +25,7 @@ def add_credentials_to_spark(spark: SparkSession | None = None) -> None:
         add_secret_to_spark(secret=s, uri=uri, spark=spark)
 
 
-def _set_sql(spark: SparkSession, key: str, value: object) -> None:
+def _set_sql(spark: SparkSession, key: str, value: object, *, warn: bool = True) -> None:
     try:
         spark.sql(f"set {key} = {value};")
     except Exception as e:
@@ -34,7 +34,8 @@ def _set_sql(spark: SparkSession, key: str, value: object) -> None:
             raise
         from fabricks.context.log import DEFAULT_LOGGER
 
-        DEFAULT_LOGGER.debug(f"skip spark setting {key} (not available)")
+        log = DEFAULT_LOGGER.warning if warn else DEFAULT_LOGGER.debug
+        log(f"skip spark setting {key} (not available)")
 
 
 def apply_spark_options(spark: SparkSession, options: SparkOptions | None) -> None:
@@ -52,9 +53,9 @@ def add_spark_options_to_spark(spark: SparkSession | None = None) -> None:
     if spark is None:
         spark = get_spark()
 
-    # delta default options
-    _set_sql(spark, "spark.databricks.delta.schema.autoMerge.enabled", True)
-    _set_sql(spark, "spark.databricks.delta.resolveMergeUpdateStructsByName.enabled", True)
+    # delta default options; serverless always refuses them, so a warning on every import would be noise
+    _set_sql(spark, "spark.databricks.delta.schema.autoMerge.enabled", True, warn=False)
+    _set_sql(spark, "spark.databricks.delta.resolveMergeUpdateStructsByName.enabled", True, warn=False)
 
     # timezone configuration
     spark.conf.set("spark.sql.session.timeZone", CONF_RUNTIME.options.timezone)
