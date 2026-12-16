@@ -15,6 +15,7 @@ from fabricks.core.jobs.base.checker import JobChecker
 from fabricks.core.jobs.base.exception import (
     CheckError,
     InvokeException,
+    MaintenanceError,
     PostRunCheckWarning,
     PreRunCheckWarning,
     SchemaDriftError,
@@ -453,7 +454,10 @@ class BaseJob(ABC):
                 compute_statistics = True
 
             if vacuum or optimize or compute_statistics:
-                self.maintain(compute_statistics=compute_statistics, optimize=optimize, vacuum=vacuum)
+                try:
+                    self.maintain(compute_statistics=compute_statistics, optimize=optimize, vacuum=vacuum)
+                except Exception as e:
+                    raise MaintenanceError(f"fail to maintain: {e}") from e
 
             if version_before_run is not None:
                 self._checker.post_run_unchanged(version_before_run)
@@ -473,6 +477,10 @@ class BaseJob(ABC):
             if e.should_restore:
                 self.restore(last_version, last_batch)
 
+            raise e
+
+        except MaintenanceError as e:
+            DEFAULT_LOGGER.exception("fail to maintain", extra={"label": self})
             raise e
 
         except AssertionError as e:

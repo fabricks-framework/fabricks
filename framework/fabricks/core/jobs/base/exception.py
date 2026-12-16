@@ -10,6 +10,10 @@ class CustomError(Exception):
     pass
 
 
+class MaintenanceError(CustomError):
+    """Maintenance failed after a committed load that it cannot change, so the job fails without a restore."""
+
+
 class CheckError(Exception):
     is_stale: ClassVar[bool] = False
     should_restore: ClassVar[bool] = False
