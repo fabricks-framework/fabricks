@@ -182,3 +182,54 @@ def test_get_merge_query_scd2_always_closes_versions_and_never_deletes():
 
     assert _merge_clauses(sql) == [("update", "UPDATE"), ("delete", "UPDATE"), ("insert", "INSERT")]
     assert "`__is_current` = FALSE" in " ".join(sql.split())
+
+
+def _historize_daily_statements(columns, daily_days):
+    spark = fake_spark()
+
+    def _sql(sql: str) -> MagicMock:
+        result = MagicMock()
+        if sql.strip().lower().startswith("select count(*)"):
+            result.collect.return_value = [[10]]
+        elif "slices" in sql.lower():
+            sources = "t.__source == 'x'" if "__source" in columns else None
+            result.collect.return_value = [
+                Row(slices="( s.__timestamp >= '2024-01-02' )", sources=sources, daily_days=daily_days)
+            ]
+        return result
+
+    spark.sql.side_effect = _sql
+    sql = _cdc(SCD2, spark=spark).get_query(src(list(columns), is_empty=False), mode="update", historize_daily=True)
+    statements = [c.args[0] for c in spark.sql.call_args_list]
+    probe = next(s for s in statements if "slices" in s.lower())
+    current = next(s for s in statements if "__daily" in s and "slices" not in s.lower()) if daily_days else None
+    return " ".join(probe.split()), " ".join(sql.split()), current
+
+
+def test_get_query_historize_daily_rewinds_only_a_redelivered_day():
+    day = "select cast('2024-01-02 00:00:00' as timestamp) as __daily_day"
+
+    probe, rewound, current = _historize_daily_statements(("__key", "name", "__operation", "__timestamp"), day)
+    assert "`__redelivered`" in probe, "the probe must check the delta for the last loaded day"
+    assert "`__daily_rewind`" in rewound
+    assert current is not None, "the current view must step back to the state before the rewound day"
+
+    _, plain, _ = _historize_daily_statements(("__key", "name", "__operation", "__timestamp"), None)
+    assert "`__daily_rewind`" not in plain, "a delta without the last loaded day must not rewind it"
+    assert "`__daily` AS (" in plain, "the day is still truncated after rectify"
+
+
+def test_get_query_historize_daily_truncates_the_day_after_rectify():
+    _, sql, _ = _historize_daily_statements(("__key", "name", "__operation", "__timestamp"), None)
+
+    assert sql.index("`__rectified` AS (") < sql.index("`__daily` AS ("), "rectify must see every intra-day reload"
+    assert "DATE_TRUNC" not in sql[: sql.index("`__rectified` AS (")].upper()
+
+
+def test_get_query_historize_daily_per_source_renders():
+    day = "select 'x' as __daily_source, cast('2024-01-02 00:00:00' as timestamp) as __daily_day"
+
+    probe, sql, current = _historize_daily_statements(("__source", "__key", "name", "__operation", "__timestamp"), day)
+    assert "`__redelivered`" in probe
+    assert "`__daily_rewind`" in sql
+    assert "__daily_source" in current

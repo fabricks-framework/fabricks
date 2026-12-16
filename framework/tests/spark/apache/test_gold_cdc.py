@@ -226,3 +226,126 @@ def test_gold_scd2_historize_daily_keeps_latest_snapshot_per_day(local_spark):
 
     job.for_each_batch(local_spark.createDataFrame(run3, columns), reload=True)
     assert history() == incremental, "a reload rebuilds the same daily history"
+
+
+def _daily_history(job, *extra):
+    # cast in Spark: collect() converts to the Python process timezone, which may differ from the session's
+    rows = job.table.dataframe.selectExpr(
+        *extra, "__key", "name", "string(__valid_from)", "string(__valid_to)", "__is_current", "__is_deleted"
+    )
+    return sorted(tuple(r) for r in rows.collect())
+
+
+def test_gold_scd2_historize_daily_keeps_the_last_day_when_the_delta_lacks_it(local_spark):
+    # only a delta that re-delivers the last loaded day may rewind it; otherwise the run is a plain update
+    job = get_job(step="gold", topic="cdc", item="historize_daily_gap")
+    columns = ["__key", "name", "__operation", "__timestamp"]
+    run1 = [
+        ("a", "a1", "upsert", "2024-01-01 09:00:00"),
+        ("a", "a2", "upsert", "2024-01-02 09:00:00"),
+        ("b", "b1", "upsert", "2024-01-01 09:00:00"),
+    ]
+    job.for_each_batch(local_spark.createDataFrame(run1, columns))
+
+    # the source lost 2024-01-02 and only brings 2024-01-03
+    job.for_each_batch(local_spark.createDataFrame([("b", "b3", "upsert", "2024-01-03 09:00:00")], columns))
+    expected = [
+        ("a", "a1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("a", "a2", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("b", "b1", "2024-01-01 00:00:00", "2024-01-02 23:59:59", False, False),
+        ("b", "b3", "2024-01-03 00:00:00", "9999-12-31 00:00:00", True, False),
+    ]
+    assert _daily_history(job) == expected, "a missing last day is kept, not rewound"
+
+    # nothing at or after the last loaded day: the slice is empty, twice in a row
+    stale = local_spark.createDataFrame([("b", "b1", "upsert", "2024-01-01 09:00:00")], columns)
+    job.for_each_batch(stale)
+    job.for_each_batch(stale)
+    assert _daily_history(job) == expected, "an empty delta never erodes the history"
+
+
+def test_gold_scd2_historize_daily_intra_day_delete_row(local_spark):
+    job = get_job(step="gold", topic="cdc", item="historize_daily_delete")
+    columns = ["__key", "name", "__operation", "__timestamp"]
+    run1 = [("a", "a1", "upsert", "2024-01-01 09:00:00"), ("b", "b1", "upsert", "2024-01-01 09:00:00")]
+    job.for_each_batch(local_spark.createDataFrame(run1, columns))
+
+    run2 = [
+        *run1,
+        ("a", "a2", "upsert", "2024-01-02 09:00:00"),
+        ("a", "a2", "delete", "2024-01-02 15:00:00"),
+        ("b", "b1", "delete", "2024-01-02 09:00:00"),
+        ("b", "b2", "upsert", "2024-01-02 15:00:00"),
+        ("e", "e1", "upsert", "2024-01-02 09:00:00"),
+        ("e", "e1", "delete", "2024-01-02 15:00:00"),
+    ]
+    job.for_each_batch(local_spark.createDataFrame(run2, columns))
+    assert _daily_history(job) == [
+        ("a", "a1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, True),
+        ("b", "b1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("b", "b2", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+    ], "the day's last operation per key wins, a delete included"
+
+
+@pytest.mark.parametrize(
+    ("item", "operation"),
+    [
+        # no __operation column: gold reads every timestamp as a full snapshot (reload)
+        pytest.param("historize_daily_snapshot", None, id="snapshot"),
+        pytest.param("historize_daily_reload", "reload", id="reload-rows"),
+    ],
+)
+def test_gold_scd2_historize_daily_intra_day_snapshot_drops_missing_keys(local_spark, item, operation):
+    # a key missing from the day's last snapshot is deleted that day, not the next
+    job = get_job(step="gold", topic="cdc", item=item)
+    columns = ["__key", "name", "__timestamp"] + (["__operation"] if operation else [])
+
+    def batch(rows):
+        return local_spark.createDataFrame([(*r, operation) if operation else r for r in rows], columns)
+
+    run1 = [("a", "a1", "2024-01-01 09:00:00"), ("b", "b1", "2024-01-01 09:00:00")]
+    job.for_each_batch(batch(run1))
+
+    run2 = [
+        *run1,
+        ("a", "a1", "2024-01-02 09:00:00"),
+        ("b", "b1", "2024-01-02 09:00:00"),
+        ("a", "a2", "2024-01-02 15:00:00"),
+    ]
+    job.for_each_batch(batch(run2))
+    incremental = _daily_history(job)
+    assert incremental == [
+        ("a", "a1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("a", "a2", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("b", "b1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, True),
+    ]
+
+    job.for_each_batch(batch(run2), reload=True)
+    assert _daily_history(job) == incremental, "a reload rebuilds the same daily history"
+
+
+def test_gold_scd2_historize_daily_rewinds_per_source(local_spark):
+    # source x re-delivers its last day and gets it replaced; source y lost its last day and keeps it
+    job = get_job(step="gold", topic="cdc", item="historize_daily_source")
+    columns = ["__source", "__key", "name", "__operation", "__timestamp"]
+    run1 = [
+        ("x", "a", "a1", "upsert", "2024-01-01 09:00:00"),
+        ("x", "a", "a2", "upsert", "2024-01-02 09:00:00"),
+        ("y", "a", "c1", "upsert", "2024-01-01 09:00:00"),
+        ("y", "a", "c2", "upsert", "2024-01-02 09:00:00"),
+    ]
+    job.for_each_batch(local_spark.createDataFrame(run1, columns))
+
+    run2 = [
+        *run1[:2],
+        ("x", "a", "a3", "upsert", "2024-01-02 15:00:00"),
+        ("y", "a", "c3", "upsert", "2024-01-03 09:00:00"),
+    ]
+    job.for_each_batch(local_spark.createDataFrame(run2, columns))
+    assert _daily_history(job, "__source") == [
+        ("x", "a", "a1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("x", "a", "a3", "2024-01-02 00:00:00", "9999-12-31 00:00:00", True, False),
+        ("y", "a", "c1", "2024-01-01 00:00:00", "2024-01-01 23:59:59", False, False),
+        ("y", "a", "c2", "2024-01-02 00:00:00", "2024-01-02 23:59:59", False, False),
+        ("y", "a", "c3", "2024-01-03 00:00:00", "9999-12-31 00:00:00", True, False),
+    ]

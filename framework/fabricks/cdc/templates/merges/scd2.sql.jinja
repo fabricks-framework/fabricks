@@ -13,12 +13,12 @@
     {% endfor %}
 {% endif %}
 {% if has_historize_daily %}
-  and if(
-    s.__merge_condition in ('rewind', 'reopen'),
-    t.__valid_from == s.__valid_from,
-    t.__valid_from < s.__daily_day
+  and case
+    when s.__merge_condition in ('rewind', 'reopen') then t.__valid_from == s.__valid_from
+    when s.__daily_day is null then t.__is_current
+    else t.__valid_from < s.__daily_day
     and (t.__is_current or t.__valid_to == s.__daily_day - interval 1 second)
-  )
+  end
 {% else %}
   and t.__is_current
 {% endif %}

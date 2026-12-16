@@ -20,7 +20,60 @@
         ' )'
     ) as slices
 {%- endmacro %}
-{% if slice == "update" %}
+{#- historize_daily: the last loaded day is rewound only where the delta re-delivers it. daily_days is the query
+    the cdc templates join on (one row per rewound day, per __source when has_source), empty when nothing is.
+    With add_timestamp the whole batch is stamped with today. #}
+{% macro daily_day_row(source_col=none) -%}
+    concat(
+        'select ',
+        {% if source_col -%} '\'', {{ source_col }}, '\' as __daily_source, ', {% endif -%}
+        'cast(\'', string(t.__latest), '\' as timestamp) as __daily_day'
+    )
+{%- endmacro %}
+{% macro redelivered(has_source) -%}
+    __redelivered as (
+        select distinct {% if has_source %} d.__source {% else %} true as __redelivered {% endif %}
+        from {{ src_ref }} d
+        inner join __latest t {% if has_source %} on d.__source == t.__source {% else %} on true {% endif %}
+        where
+            {% if has_src_timestamp -%}
+                cast(d.__timestamp as timestamp) >= t.__latest
+                and cast(d.__timestamp as timestamp) < t.__latest + interval 1 day
+            {%- else -%}
+                cast(current_date() as timestamp) == t.__latest
+            {%- endif %}
+    )
+{%- endmacro %}
+{% if slice == "update" and historize_daily %}
+    {% if has_source %}
+        with
+            __sources as (select distinct __source from {{ src_ref }}),
+            __latest as (select __source, max({{ timestamp_col }}) as __latest from {{ tgt }} group by __source),
+            {{ redelivered(true) }}
+        select
+            array_join(collect_list(slices), ' or ') as slices,
+            array_join(collect_list(sources), ' or ') as sources,
+            array_join(collect_list(daily_days), ' union all ') as daily_days
+        from
+            (
+                select
+                    {{ slice_row('>=', "coalesce(t.__latest, cast('0001-01-01' as timestamp))", 's.__source') }},
+                    if(r.__source is not null, {{ daily_day_row('s.__source') }}, null) as daily_days
+                from __sources s
+                left join __latest t on s.__source = t.__source
+                left join __redelivered r on s.__source = r.__source
+            )
+    {% else %}
+        with
+            __latest as (select max({{ timestamp_col }}) as __latest from {{ tgt }}),
+            {{ redelivered(false) }}
+        select
+            {{ slice_row('>=', "coalesce(t.__latest, cast('0001-01-01' as timestamp))") }},
+            if(r.__redelivered, {{ daily_day_row() }}, null) as daily_days
+        from __latest t
+        left join __redelivered r on true
+    {% endif %}
+{% elif slice == "update" %}
     {% if has_source %}
         with
             __sources as (select distinct __source from {{ src_ref }}),
@@ -28,12 +81,12 @@
         select array_join(collect_list(slices), ' or ') as slices, array_join(collect_list(sources), ' or ') as sources
         from
             (
-                select {{ slice_row('>=' if historize_daily else '>', "coalesce(t.__latest, cast('0001-01-01' as timestamp))", 's.__source') }}
+                select {{ slice_row('>', "coalesce(t.__latest, cast('0001-01-01' as timestamp))", 's.__source') }}
                 from __sources s
                 left join __latest t on s.__source = t.__source
             )
     {% else %}
-        select {{ slice_row('>=' if historize_daily else '>', "coalesce(max(" ~ timestamp_col ~ "), cast('0001-01-01' as timestamp))") }}
+        select {{ slice_row('>', "coalesce(max(" ~ timestamp_col ~ "), cast('0001-01-01' as timestamp))") }}
         from {{ tgt }}
     {% endif %}
 {% elif slice == "latest" %}

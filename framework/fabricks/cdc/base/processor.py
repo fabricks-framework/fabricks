@@ -28,18 +28,24 @@ def _get_overwrite(inputs: list[str], *, truncate_as_reload: bool, **add: Any) -
 
 
 def _get_parents(
-    slice: str | None, rectify: bool | None, deduplicate_key: bool | None, deduplicate_hash: bool | None
+    slice: str | None,
+    rectify: bool | None,
+    deduplicate_key: bool | None,
+    deduplicate_hash: bool | None,
+    historize_daily: bool | None = None,
 ) -> dict:
     """Name the CTE each stage reads from, given which stages are enabled."""
     base = "__sliced" if slice else "__base"
     after_key = "__deduplicated_key" if deduplicate_key else base
     after_rectify = "__rectified" if rectify else after_key
+    after_daily = "__daily" if historize_daily else after_rectify
     return {
         "parent_slice": "__base" if slice else None,
         "parent_rectify": after_key if rectify else None,
         "parent_deduplicate_key": base if deduplicate_key else None,
-        "parent_deduplicate_hash": after_rectify if deduplicate_hash else None,
-        "parent_cdc": "__deduplicated_hash" if deduplicate_hash else after_rectify,
+        "parent_daily": after_rectify if historize_daily else None,
+        "parent_deduplicate_hash": after_daily if deduplicate_hash else None,
+        "parent_cdc": "__deduplicated_hash" if deduplicate_hash else after_daily,
         "parent_final": "__final",
     }
 
@@ -158,8 +164,7 @@ class Processor(Generator):
             deduplicate_key,
             deduplicate_hash,
             default=bool(self.slowly_changing_dimension),
-            # several snapshots of a day collapse onto one __timestamp, so key dedup must pick the latest
-            ordered=bool(order_duplicate_by or historize_daily),
+            ordered=bool(order_duplicate_by),
         )
 
         # always rectify if not set
@@ -256,7 +261,7 @@ class Processor(Generator):
             soft_delete=soft_delete,
             advanced_ctes=advanced_ctes,
         )
-        parents = _get_parents(slice, rectify, deduplicate_key, deduplicate_hash)
+        parents = _get_parents(slice, rectify, deduplicate_key, deduplicate_hash, historize_daily)
 
         return {
             "debugmode": IS_DEBUGMODE,
@@ -310,6 +315,7 @@ class Processor(Generator):
             "soft_delete": soft_delete,
             "correct_valid_from": correct_valid_from,
             "historize_daily": historize_daily,
+            "daily_days": None,
             # overwrite
             "overwrite": overwrite,
             # cast
@@ -429,6 +435,7 @@ class Processor(Generator):
             tgt=context["tgt"],
             timestamp_col="__valid_from" if context["cdc"] == "scd2" else "__timestamp",
             historize_daily=context.get("historize_daily"),
+            has_src_timestamp="__timestamp" in context["inputs"] and not context["add_timestamp"],
         )
 
     def fix_context(self, context: dict, fix: bool | None = True, **_kwargs: Any) -> dict:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
@@ -450,6 +457,9 @@ class Processor(Generator):
         if context.get("has_source"):
             assert row.sources, "no sources found"
             context["sources"] = row.sources
+
+        if context.get("historize_daily"):
+            context["daily_days"] = row.daily_days or None
 
         return context
 

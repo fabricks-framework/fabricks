@@ -97,3 +97,49 @@
       change_data_capture: scd2
       correct_valid_from: false
       historize_daily: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_gap
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_delete
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_reload
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+      rectify_as_upserts: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_source
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_snapshot
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true

@@ -558,9 +558,11 @@ When `True` and using SCD2, sets the `__valid_from` timestamp of the earliest re
 **Type:** `Optional[bool]`
 **Default:** `None`
 
-SCD2 only. When `True`, truncates `__timestamp` to the day and keeps one version per key and day: the day's latest snapshot. Intra-day changes are dropped, and a day whose latest snapshot equals the previous version adds no version. Days follow the Spark session timezone.
+SCD2 only. When `True`, keeps one version per key and day: the key's last operation of the day (a delete included). Intra-day changes are dropped, and a day whose last state equals the previous version adds no version. Days follow the Spark session timezone.
 
-In `mode: update`, every run replaces the last loaded day in the same MERGE: it deletes that day's versions, reopens the versions they closed unless the batch closes them again, and reloads the day. A rerun on the same day, or a later run that sees more snapshots of that day, therefore replaces the day's version. The source must still hold the whole last loaded day. Existing tables are only compacted by a full reload.
+The day is taken after rectify, so a key missing from the day's last `reload` snapshot is deleted that day. A key that simply stops appearing in a plain snapshot is not deleted, as in any update: deletes need explicit `delete` rows or `reload` snapshots.
+
+In `mode: update`, a run whose delta re-delivers the last loaded day (per `__source`) replaces that day in the same MERGE: it deletes the day's versions, reopens the versions they closed unless the batch closes them again, and reloads the day. A rerun on the same day, or a later run that sees more snapshots of that day, therefore replaces the day's version. A delta without that day leaves it untouched and applies as a plain update. Existing tables are only compacted by a full reload.
 
 Can also be set on the gold step (`options.historize_daily`) as the default for its scd2 jobs; a job's own value wins.
 

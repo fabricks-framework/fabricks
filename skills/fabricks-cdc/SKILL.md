@@ -143,9 +143,11 @@ keys from different feeds don't collide into one row.
   semantics on the first version. On silver, this is always on and the
   option is ignored if set — silver SCD2 doesn't read it at all.
 - `historize_daily: true` (**gold only**, SCD2) — one version per key and
-  day, the day's latest snapshot. Each update MERGE also rewinds the last
-  loaded day (deletes its versions, reopens the ones they closed) and
-  reloads it (one commit), so the source must still hold that whole day.
+  day, the key's last operation of the day (taken after rectify, so a key
+  missing from the day's last `reload` is deleted that day). When the delta
+  re-delivers the last loaded day (per `__source`), the update MERGE rewinds
+  it (deletes its versions, reopens the ones they closed) and reloads it in
+  one commit; otherwise that day is left alone.
 
 ## Distributing SCD1 To An External System
 

@@ -51,7 +51,9 @@ __scd2 as (
         __scd2_no_fake_update as (
             select
                 * except (__scd2_rn),
-                row_number() over (partition by `__key` order by `__timestamp` asc) as `__scd2_rn`
+                row_number() over (
+                    partition by {% if has_source %} __source, {% endif %} `__key` order by `__timestamp` asc
+                ) as `__scd2_rn`
             from __scd2 s
             left anti join
                 {{ current_view }} c on s.__key == c.__key and s.__hash == c.__hash
@@ -91,14 +93,10 @@ __scd2 as (
             from __merge_condition
         ),
     {% endif %}
-    {% if historize_daily and has_rows %}
-        __daily_day as (
-            select {% if has_source %} __source as __daily_source, {% endif %} max(__valid_from) as __daily_day
-            from {{ tgt }}
-            {% if has_source %} group by __source {% endif %}
-        ),
-        -- the last loaded day is replaced: its versions go, and the versions they closed reopen unless this batch
-        -- closes them again
+    {% if daily_days %}
+        __daily_day as ({{ daily_days }}),
+        -- a rewound day is replaced: its versions go, and the versions they closed reopen unless this batch closes
+        -- them again
         __daily_rewind as (
             select
                 t.__key as __merge_key,
@@ -126,12 +124,12 @@ __scd2 as (
         select
             __merge_key,
             __merge_condition,
-            {% if historize_daily and has_rows %} __daily_day, {% endif %}
+            {% if daily_days %} __daily_day, {% endif %}
             {% for output in outputs %} `{{ output }}`, {% endfor %}
         {% if correct_valid_from %} from __correct_valid_from
         {% else %} from __merge_condition
         {% endif %}
-        {% if historize_daily and has_rows %}
+        {% if daily_days %}
             left join
                 __daily_day
                 {% if has_source %} on __source == __daily_source {% else %} on true {% endif %}
