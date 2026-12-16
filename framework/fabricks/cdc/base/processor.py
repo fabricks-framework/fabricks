@@ -4,6 +4,7 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader
 from pyspark.sql import DataFrame
+from pyspark.sql.functions import lit
 
 from fabricks.cdc.base._types import AllowedSources
 from fabricks.cdc.base.generator import Generator
@@ -511,12 +512,8 @@ class Processor(Generator):
         df = self.get_data(src, **kwargs)
         df = self.reorder_dataframe(df)
 
-        name = f"{self.qualified_name}__append"
-        create_or_replace_global_temp_view(name, df, uuid=kwargs.get("uuid", False), job=self)
-        append = f"insert into table {self.table} by name select * from global_temp.{name}"
-
-        DEFAULT_LOGGER.debug("exec append", extra={"label": self, "sql": append})
-        self.spark.sql(append)
+        DEFAULT_LOGGER.debug("exec append", extra={"label": self})
+        df.writeTo(self.table.qualified_name).option("mergeSchema", "true").append()
 
     def overwrite(self, src: AllowedSources, dynamic: bool | None = False, **kwargs: Any) -> None:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
         if not self.table.registered:
@@ -528,12 +525,9 @@ class Processor(Generator):
         if not dynamic and kwargs.get("update_where"):
             dynamic = True
 
+        DEFAULT_LOGGER.debug("exec overwrite", extra={"label": self, "dynamic": dynamic})
+        writer = df.writeTo(self.table.qualified_name).option("mergeSchema", "true")
         if dynamic:
-            self.spark.sql("set spark.sql.sources.partitionOverwriteMode = dynamic")
-
-        name = f"{self.qualified_name}__overwrite"
-        create_or_replace_global_temp_view(name, df, uuid=kwargs.get("uuid", False), job=self)
-        overwrite = f"insert overwrite table {self.table} by name select * from global_temp.{name}"
-
-        DEFAULT_LOGGER.debug("excec overwrite", extra={"label": self, "sql": overwrite})
-        self.spark.sql(overwrite)
+            writer.overwritePartitions()
+        else:
+            writer.overwrite(lit(True))

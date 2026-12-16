@@ -141,7 +141,7 @@ def test_get_merge_query_scd0_has_no_when_matched_clause():
 
     sql = cdc.get_merge_query(_merge_src(["id", "__merge_key", "__merge_condition", "__key"]))
 
-    assert "merge into" in sql.lower()
+    assert "merge with schema evolution into" in sql.lower()
     assert "when matched" not in sql.lower()
     assert "when not matched" in sql.lower()
 

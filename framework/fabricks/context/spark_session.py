@@ -25,12 +25,24 @@ def add_credentials_to_spark(spark: SparkSession | None = None) -> None:
         add_secret_to_spark(secret=s, uri=uri, spark=spark)
 
 
+def _set_sql(spark: SparkSession, key: str, value: object) -> None:
+    try:
+        spark.sql(f"set {key} = {value};")
+    except Exception as e:
+        # serverless refuses some settings; skip them so importing fabricks still works
+        if "CONFIG_NOT_AVAILABLE" not in str(e):
+            raise
+        from fabricks.context.log import DEFAULT_LOGGER
+
+        DEFAULT_LOGGER.debug(f"skip spark setting {key} (not available)")
+
+
 def apply_spark_options(spark: SparkSession, options: SparkOptions | None) -> None:
     if not options:
         return
 
     for key, value in (options.sql or {}).items():
-        spark.sql(f"set {key} = {value};")
+        _set_sql(spark, key, value)
 
     for key, value in (options.conf or {}).items():
         spark.conf.set(key, value)
@@ -41,8 +53,8 @@ def add_spark_options_to_spark(spark: SparkSession | None = None) -> None:
         spark = get_spark()
 
     # delta default options
-    spark.sql("set spark.databricks.delta.schema.autoMerge.enabled = True;")
-    spark.sql("set spark.databricks.delta.resolveMergeUpdateStructsByName.enabled = True;")
+    _set_sql(spark, "spark.databricks.delta.schema.autoMerge.enabled", True)
+    _set_sql(spark, "spark.databricks.delta.resolveMergeUpdateStructsByName.enabled", True)
 
     # timezone configuration
     spark.conf.set("spark.sql.session.timeZone", CONF_RUNTIME.options.timezone)

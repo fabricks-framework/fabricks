@@ -40,9 +40,6 @@ def get_spark() -> SparkSession:
         if _default_parallelism:
             builder = builder.config("spark.default.parallelism", _default_parallelism)
         spark = configure_spark_with_delta_pip(builder).getOrCreate()
-        # Iteration 2+ of the Silver scenarios adds columns to an existing table and
-        # bypasses update_schema(), so MERGE needs autoMerge (same as production).
-        spark.sql("set spark.databricks.delta.schema.autoMerge.enabled = true")
 
     else:
         spark = SparkSession.builder.getOrCreate()
