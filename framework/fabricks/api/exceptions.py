@@ -1,6 +1,7 @@
 from fabricks.core.jobs.base.exception import (
     CheckError,
     CheckWarning,
+    FabricksError,
     MaintenanceError,
     PostRunCheckException,
     PostRunCheckWarning,
@@ -12,6 +13,7 @@ from fabricks.core.jobs.base.exception import (
 __all__ = [
     "CheckError",
     "CheckWarning",
+    "FabricksError",
     "MaintenanceError",
     "PostRunCheckException",
     "PostRunCheckWarning",

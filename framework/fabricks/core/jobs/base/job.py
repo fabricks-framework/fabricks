@@ -13,8 +13,6 @@ from fabricks.context import IS_COMPUTE_STATISTICS_ON_FIRST_WRITE, IS_TYPE_WIDEN
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.jobs.base.checker import JobChecker
 from fabricks.core.jobs.base.exception import (
-    CheckError,
-    InvokeException,
     MaintenanceError,
     PostRunCheckWarning,
     PreRunCheckWarning,
@@ -360,7 +358,7 @@ class BaseJob(ABC):
 
         DEFAULT_LOGGER.debug("end (for each run)", extra={"label": self})
 
-    def run(  # noqa: PLR0912 - predates the limit
+    def run(
         self,
         retry: bool | None = True,
         schedule: str | None = None,
@@ -464,35 +462,19 @@ class BaseJob(ABC):
 
             DEFAULT_LOGGER.info("end (run)", extra={"label": self})
 
-        except InvokeException as e:
-            DEFAULT_LOGGER.exception("fail to run invoker", extra={"label": self})
-            raise e
+        except Exception as e:
+            # a plain AssertionError is a failed check of the job itself, never a transient failure
+            if self.is_stream and retry and getattr(e, "should_retry", not isinstance(e, AssertionError)):
+                DEFAULT_LOGGER.warning("retry to run", extra={"label": self})
+                self.run(retry=False, schedule_id=schedule_id, schedule=schedule)
+                return
 
-        except CheckError as e:
-            if e.is_stale:
+            if getattr(e, "is_stale", False):
                 DEFAULT_LOGGER.debug(f"stale: {e}", extra={"label": self})
             else:
-                DEFAULT_LOGGER.exception("fail to pass check", extra={"label": self})
+                DEFAULT_LOGGER.exception(getattr(e, "log_message", "fail to run"), extra={"label": self})
 
-            if e.should_restore:
+            if getattr(e, "should_restore", True):
                 self.restore(last_version, last_batch)
 
             raise e
-
-        except MaintenanceError as e:
-            DEFAULT_LOGGER.exception("fail to maintain", extra={"label": self})
-            raise e
-
-        except AssertionError as e:
-            DEFAULT_LOGGER.exception("fail to run", extra={"label": self})
-            self.restore(last_version, last_batch)
-            raise e
-
-        except Exception as e:
-            if not self.is_stream or not retry:
-                DEFAULT_LOGGER.exception("fail to run", extra={"label": self})
-                self.restore(last_version, last_batch)
-                raise e
-
-            DEFAULT_LOGGER.warning("retry to run", extra={"label": self})
-            self.run(retry=False, schedule_id=schedule_id, schedule=schedule)

@@ -6,53 +6,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from fabricks.core.jobs.base.checker import JobChecker
 from fabricks.core.jobs.base.exception import MaintenanceError
-from fabricks.core.jobs.base.invoker import JobInvoker
-from fabricks.core.jobs.gold import Gold
-from fabricks.core.jobs.silver import Silver
-from fabricks.models import StepGoldConf, StepGoldOptions, StepPathOptions, StepSilverConf, StepSilverOptions
-from tests.unit.config._helpers import stub_table
-
-
-def _silver_job(mode: str, **options: bool):
-    conf = {
-        "step": "silver",
-        "topic": "fact",
-        "item": "dummy",
-        "options": {"mode": mode, "change_data_capture": "nocdc", **options},
-    }
-    job = Silver(step="silver", topic="fact", item="dummy", conf=conf)
-    job.base_step_conf = StepSilverConf(
-        name="silver",
-        path_options=StepPathOptions(runtime="silver", storage="silver"),
-        options=StepSilverOptions(order=1, parent="bronze"),
-    )
-    return job
-
-
-def _gold_job(mode: str, **options: bool):
-    conf = {"step": "gold", "topic": "fact", "item": "dummy", "options": {"mode": mode, **options}}
-    job = Gold(step="gold", topic="fact", item="dummy", conf=conf)
-    job.base_step_conf = StepGoldConf(
-        name="gold", path_options=StepPathOptions(runtime="gold", storage="gold"), options=StepGoldOptions(order=1)
-    )
-    return job
-
-
-def _stub_run(job, monkeypatch):
-    """Disable everything around for_each_run so only maintenance is exercised."""
-    monkeypatch.setattr(job, "_checker", MagicMock(spec=JobChecker))
-    monkeypatch.setattr(job, "_invoker", MagicMock(spec=JobInvoker))
-    monkeypatch.setattr(job, "restore", MagicMock(spec=job.restore))
-    monkeypatch.setattr(job, "for_each_run", MagicMock())
+from tests.unit.config._helpers import gold_job, silver_job, stub_run, stub_table
 
 
 def test_maintain_failure_fails_the_job_without_restoring(monkeypatch):
     """A maintenance failure must fail the job but not roll back an already-committed load."""
-    job = _silver_job(mode="update", compute_statistics=True)
+    job = silver_job(mode="update", compute_statistics=True)
     stub_table(monkeypatch, job)
-    _stub_run(job, monkeypatch)
+    stub_run(job, monkeypatch)
     error = RuntimeError("boom")
     monkeypatch.setattr(job.table, "compute_statistics", MagicMock(side_effect=error))
 
@@ -66,9 +28,9 @@ def test_maintain_failure_fails_the_job_without_restoring(monkeypatch):
 @pytest.mark.parametrize(
     "job",
     [
-        pytest.param(_silver_job(mode="combine"), id="silver-combine"),
-        pytest.param(_silver_job(mode="memory"), id="silver-memory"),
-        pytest.param(_gold_job(mode="memory"), id="gold-memory"),
+        pytest.param(silver_job(mode="combine"), id="silver-combine"),
+        pytest.param(silver_job(mode="memory"), id="silver-memory"),
+        pytest.param(gold_job(mode="memory"), id="gold-memory"),
     ],
 )
 def test_maintain_skips_view_modes(job, monkeypatch):
@@ -95,7 +57,7 @@ def test_maintain_skips_view_modes(job, monkeypatch):
 )
 def test_maintain_runs_compute_statistics_for_table_modes(mode, monkeypatch):
     """Table modes still run maintenance when requested."""
-    job = _silver_job(mode=mode)
+    job = silver_job(mode=mode)
     stub_table(monkeypatch, job)
     monkeypatch.setattr(job.table, "compute_statistics", MagicMock())
 
