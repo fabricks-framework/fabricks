@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <4"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -722,7 +722,6 @@ wheels = [
 name = "fabricks"
 version = "4.1.6"
 source = { editable = "." }
-default-groups = ["dev", "test"]
 dependencies = [
     { name = "azure-data-tables" },
     { name = "azure-identity" },
