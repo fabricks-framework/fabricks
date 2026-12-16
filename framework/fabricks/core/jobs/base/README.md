@@ -553,6 +553,19 @@ When `True` and using SCD2, sets the `__valid_from` timestamp of the earliest re
 
 **Use Case:** Standardize historical record start dates for reporting purposes.
 
+#### historize_daily
+
+**Type:** `Optional[bool]`
+**Default:** `None`
+
+SCD2 only. When `True`, truncates `__timestamp` to the day and keeps one version per key and day: the day's latest snapshot. Intra-day changes are dropped, and a day whose latest snapshot equals the previous version adds no version. Days follow the Spark session timezone.
+
+In `mode: update`, every run replaces the last loaded day in the same MERGE: it deletes that day's versions, reopens the versions they closed unless the batch closes them again, and reloads the day. A rerun on the same day, or a later run that sees more snapshots of that day, therefore replaces the day's version. The source must still hold the whole last loaded day. Existing tables are only compacted by a full reload.
+
+Can also be set on the gold step (`options.historize_daily`) as the default for its scd2 jobs; a job's own value wins.
+
+**Use Case:** Shrink daily-reported SCD2 tables (stock, open orders) whose source snapshots several times a day.
+
 #### persist_last_timestamp
 
 **Type:** `Optional[bool]`

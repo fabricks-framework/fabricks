@@ -127,6 +127,14 @@ class GoldOptions(BaseOptions):
     )
     rectify_as_upserts: bool | None = None
     correct_valid_from: bool | None = None
+    historize_daily: bool | None = Field(
+        default=None,
+        description=(
+            "scd2 only: keep one version per key and day, the day's latest snapshot. "
+            "An incremental run replaces the last loaded day in the same merge, "
+            "so the source must still hold that whole day."
+        ),
+    )
     persist_last_timestamp: bool | None = None
     persist_last_updated_timestamp: bool | None = None
     table: str | None = None

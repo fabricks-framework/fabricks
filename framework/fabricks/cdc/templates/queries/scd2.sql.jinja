@@ -91,10 +91,53 @@ __scd2 as (
             from __merge_condition
         ),
     {% endif %}
+    {% if historize_daily and has_rows %}
+        __daily_day as (
+            select {% if has_source %} __source as __daily_source, {% endif %} max(__valid_from) as __daily_day
+            from {{ tgt }}
+            {% if has_source %} group by __source {% endif %}
+        ),
+        -- the last loaded day is replaced: its versions go, and the versions they closed reopen unless this batch
+        -- closes them again
+        __daily_rewind as (
+            select
+                t.__key as __merge_key,
+                if(t.__valid_from == h.__daily_day, 'rewind', 'reopen') as __merge_condition,
+                h.__daily_day,
+                {% for output in outputs %}
+                    {% if output in ["__key", "__valid_from", "__source"] %} t.`{{ output }}`,
+                    {% else %} null as `{{ output }}`,
+                    {% endif %}
+                {% endfor %}
+            from {{ tgt }} t
+            inner join
+                __daily_day h
+                {% if has_source %} on t.__source == h.__daily_source {% else %} on true {% endif %}
+            left anti join
+                __merge_condition c
+                on t.__key == c.__key
+                {% if has_source %} and t.__source == c.__source {% endif %}
+                and c.__merge_condition in ('update', 'delete')
+                and t.__valid_from <> h.__daily_day
+            where t.__valid_from == h.__daily_day or t.__valid_to == h.__daily_day - interval 1 second
+        ),
+    {% endif %}
     __final as (
-        select __merge_key, __merge_condition, {% for output in outputs %} `{{ output }}`, {% endfor %}
+        select
+            __merge_key,
+            __merge_condition,
+            {% if historize_daily and has_rows %} __daily_day, {% endif %}
+            {% for output in outputs %} `{{ output }}`, {% endfor %}
         {% if correct_valid_from %} from __correct_valid_from
         {% else %} from __merge_condition
+        {% endif %}
+        {% if historize_daily and has_rows %}
+            left join
+                __daily_day
+                {% if has_source %} on __source == __daily_source {% else %} on true {% endif %}
+            union all
+            select *
+            from __daily_rewind
         {% endif %}
     )
 {% endif %}

@@ -373,6 +373,11 @@ class Gold(BaseJob):
                 self.options.correct_valid_from if self.options.correct_valid_from is not None else True
             )
 
+        if self.historize_daily:
+            assert self._resolver.change_data_capture == "scd2", "historize_daily only allowed in scd2"
+            assert "__key" in df.columns, "historize_daily requires a __key column"
+            context["historize_daily"] = True
+
         # add __timestamp
         if self.options.persist_last_timestamp:
             if self._resolver.change_data_capture == "scd1" and "__timestamp" not in df.columns:
@@ -523,6 +528,13 @@ class Gold(BaseJob):
             self._generator.drop_external_table()
 
         self._generator.drop()
+
+    @property
+    def historize_daily(self) -> bool:
+        if self.options.historize_daily is not None:
+            return self.options.historize_daily
+        # the step default only targets scd2 jobs, so it never trips the scd2 assert on the step's other jobs
+        return self._resolver.change_data_capture == "scd2" and bool(self.step_conf.options.historize_daily)
 
     @property
     def cdc_last_timestamp(self) -> NoCDC:

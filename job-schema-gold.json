@@ -539,6 +539,19 @@
                     "default": null,
                     "title": "Correct Valid From"
                 },
+                "historize_daily": {
+                    "anyOf": [
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null,
+                    "description": "scd2 only: keep one version per key and day, the day's latest snapshot. An incremental run replaces the last loaded day in the same merge, so the source must still hold that whole day.",
+                    "title": "Historize Daily"
+                },
                 "persist_last_timestamp": {
                     "anyOf": [
                         {

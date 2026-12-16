@@ -88,3 +88,12 @@
       mode: update
       change_data_capture: scd2
       persist_last_timestamp: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true

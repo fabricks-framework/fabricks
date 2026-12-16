@@ -137,6 +137,7 @@ class Processor(Generator):
         deduplicate_key = kwargs.get("deduplicate_key")
         deduplicate_hash = kwargs.get("deduplicate_hash")
         correct_valid_from = kwargs.get("correct_valid_from")
+        historize_daily = kwargs.get("historize_daily")
 
         try:
             rows = self.table.rows
@@ -157,7 +158,8 @@ class Processor(Generator):
             deduplicate_key,
             deduplicate_hash,
             default=bool(self.slowly_changing_dimension),
-            ordered=bool(order_duplicate_by),
+            # several snapshots of a day collapse onto one __timestamp, so key dedup must pick the latest
+            ordered=bool(order_duplicate_by or historize_daily),
         )
 
         # always rectify if not set
@@ -307,6 +309,7 @@ class Processor(Generator):
             "order_duplicate_by": order_duplicate_by,
             "soft_delete": soft_delete,
             "correct_valid_from": correct_valid_from,
+            "historize_daily": historize_daily,
             # overwrite
             "overwrite": overwrite,
             # cast
@@ -425,6 +428,7 @@ class Processor(Generator):
             src_ref=self._probe_source_ref(context),
             tgt=context["tgt"],
             timestamp_col="__valid_from" if context["cdc"] == "scd2" else "__timestamp",
+            historize_daily=context.get("historize_daily"),
         )
 
     def fix_context(self, context: dict, fix: bool | None = True, **_kwargs: Any) -> dict:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
