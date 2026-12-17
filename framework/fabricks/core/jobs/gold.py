@@ -146,6 +146,7 @@ class Gold(BaseJob):
             global_temp_view = self._invoker.invoke_job(position="run", path=path, schema_only=schema_only, **kwargs)
             assert global_temp_view is not None, "global_temp_view not found"
 
+            # the child notebook's global temp view; serverless never gets here (see serverless_unsupported_reason)
             df = self.spark.sql(f"select * from global_temp.{global_temp_view}")
 
         elif self.options.table:
@@ -528,6 +529,11 @@ class Gold(BaseJob):
             self._generator.drop_external_table()
 
         self._generator.drop()
+
+    def serverless_unsupported_reason(self) -> str | None:
+        if self.options.notebook:
+            return "gold notebook jobs are not available on serverless"
+        return super().serverless_unsupported_reason()
 
     @property
     def historize_daily(self) -> bool:

@@ -78,6 +78,10 @@ class SkipWarning(CheckError):  # noqa: N818 - warning, not an error; kept as-is
     is_stale: ClassVar[bool] = True
 
 
+class NotAvailableOnServerlessWarning(SkipWarning):
+    """The job type cannot run on Databricks serverless, so the run is skipped before it touches anything."""
+
+
 class SkipRunCheckWarning(SkipWarning):
     pass
 

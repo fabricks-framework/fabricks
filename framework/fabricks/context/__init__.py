@@ -9,6 +9,7 @@ from fabricks.context.config import (
     PATH_CONFIG,
     PATH_NOTEBOOKS,
     PATH_RUNTIME,
+    is_serverless,
 )
 from fabricks.context.runtime import (
     BRONZE,
@@ -84,5 +85,6 @@ __all__ = [
     "Steps",
     "build_spark_session",
     "init_spark_session",
+    "is_serverless",
     "pprint_runtime",
 ]

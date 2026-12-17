@@ -54,6 +54,7 @@ EXPECTED_ALL = {
         "CheckWarning",
         "FabricksError",
         "MaintenanceError",
+        "NotAvailableOnServerlessWarning",
         "PostRunCheckException",
         "PostRunCheckWarning",
         "PreRunCheckException",

@@ -31,16 +31,28 @@ def logger(monkeypatch):
     return mock
 
 
-def test_refused_startup_setting_is_skipped_and_the_rest_still_applies(logger):
-    spark = _serverless_like_spark()
+def test_serverless_does_not_set_the_delta_defaults(monkeypatch):
+    monkeypatch.setattr("fabricks.context.spark_session.is_serverless", lambda: True)
+    spark = MagicMock(name="serverless_spark")
+
+    add_spark_options_to_spark(spark)
+
+    assert spark.sql.call_args_list == []
+    assert "spark.sql.session.timeZone" in [c.args[0] for c in spark.conf.set.call_args_list]
+
+
+def test_classic_sets_the_delta_defaults_and_a_failing_set_raises(monkeypatch):
+    monkeypatch.setattr("fabricks.context.spark_session.is_serverless", lambda: False)
+    spark = MagicMock(name="classic_spark")
 
     add_spark_options_to_spark(spark)
 
     statements = [c.args[0] for c in spark.sql.call_args_list]
+    assert any(REFUSED in s for s in statements)
     assert any("resolveMergeUpdateStructsByName" in s for s in statements)
-    assert "spark.sql.session.timeZone" in [c.args[0] for c in spark.conf.set.call_args_list]
-    logger.debug.assert_called_once()
-    logger.warning.assert_not_called()
+
+    with pytest.raises(RuntimeError, match="CONFIG_NOT_AVAILABLE"):
+        add_spark_options_to_spark(_serverless_like_spark())
 
 
 def test_refused_runtime_sql_option_is_skipped_with_a_warning(logger):

@@ -11,7 +11,7 @@ from fabricks.cdc.base.generator import Generator
 from fabricks.context.config import IS_DEBUGMODE
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.metastore.table import Table
-from fabricks.metastore.view import create_or_replace_global_temp_view
+from fabricks.metastore.view import create_or_replace_global_temp_view, drop_temp_view
 from fabricks.utils._types import DataFrameLike
 from fabricks.utils.sqlglot import fix as fix_sql
 
@@ -477,7 +477,7 @@ class Processor(Generator):
         sql = fix_sql(environment.get_template("ctes/current.sql.jinja").render(**context))
         # not `uncache table if exists`: a missing global temp view falls through to the default catalog, which
         # fails when that is a disabled hive_metastore; dropping the view also uncaches it
-        self.spark.catalog.dropGlobalTempView(short_name)
+        drop_temp_view(self.spark, short_name)
         view = create_or_replace_global_temp_view(short_name, self.spark.sql(sql), job=self)
         self.spark.sql(f"cache lazy table {view}")
         return view

@@ -31,6 +31,8 @@ the locally installed skills it references.
 
 [❌] `Fabricks 4.1.*` was not successfully tested on Databricks Runtime `18 LTS` for streaming workloads on `USER_ISOLATION` compute.
 
+[⚠️] Databricks **serverless** compute is experimental: use with caution. Fabricks detects it (or set `FABRICKS_IS_SERVERLESS`), logs a warning, and skips stream jobs and gold notebook jobs. It has not been tested end to end. See [Serverless](framework/fabricks/core/jobs/base/README.md#serverless).
+
 ```yaml
 dependencies = [
     "Jinja2==3.1.6",

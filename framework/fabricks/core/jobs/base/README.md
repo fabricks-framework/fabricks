@@ -1070,6 +1070,18 @@ SparkOptions(
 )
 ```
 
+### Serverless
+
+Serverless support is experimental; use it with caution.
+
+On Databricks serverless (detected from `IS_SERVERLESS` / `DATABRICKS_RUNTIME_VERSION=client.*`) Fabricks logs a startup warning and adapts:
+
+- Table jobs work (silver jobs default to `stream: true`, so set `stream: false`); temp views are session temp views instead of global ones.
+- Detection is automatic; set `FABRICKS_IS_SERVERLESS` (or `serverless` in the config) to force it either way, e.g. for databricks-connect from a local machine.
+- Stream jobs and gold notebook jobs are skipped with a `NotAvailableOnServerlessWarning` (status SKIPPED), before anything is read or written.
+- Serverless needs network and storage access to the tables' storage; in our workspace it got `UNAUTHORIZED_ACCESS` reading external tables that classic reads fine.
+- The delta defaults (`autoMerge`, `resolveMergeUpdateStructsByName`) are not set. A `spark_options.sql` entry the platform refuses (`CONFIG_NOT_AVAILABLE`) is skipped with a warning.
+
 ---
 
 ## Invoker Options

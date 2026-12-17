@@ -9,11 +9,12 @@ from typing_extensions import deprecated
 
 from fabricks.cdc import SCD1, SCD2, NoCDC
 from fabricks.cdc.scd0 import SCD0
-from fabricks.context import IS_COMPUTE_STATISTICS_ON_FIRST_WRITE, IS_TYPE_WIDENING, STEPS
+from fabricks.context import IS_COMPUTE_STATISTICS_ON_FIRST_WRITE, IS_TYPE_WIDENING, STEPS, is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.jobs.base.checker import JobChecker
 from fabricks.core.jobs.base.exception import (
     MaintenanceError,
+    NotAvailableOnServerlessWarning,
     PostRunCheckWarning,
     PreRunCheckWarning,
     SchemaDriftError,
@@ -108,6 +109,13 @@ class BaseJob(ABC):
     @property
     def is_table(self) -> bool:
         return self._resolver.mode in self._table_modes
+
+    def _skip_on_serverless(self) -> None:
+        if is_serverless() and (reason := self.serverless_unsupported_reason()):
+            raise NotAvailableOnServerlessWarning(reason)
+
+    def serverless_unsupported_reason(self) -> str | None:
+        return "stream jobs are not available on serverless" if self.is_stream else None
 
     @property
     def is_view(self) -> bool:
@@ -385,6 +393,8 @@ class BaseJob(ABC):
             compute_statistics (bool, optional): Compute table statistics after the run (always done on the
                 first write). Defaults to the job option, else False.
         """
+        self._skip_on_serverless()
+
         last_version = None
         last_batch = None
         version_before_run = None
