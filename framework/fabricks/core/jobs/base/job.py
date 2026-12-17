@@ -110,12 +110,9 @@ class BaseJob(ABC):
     def is_table(self) -> bool:
         return self._resolver.mode in self._table_modes
 
-    def _skip_on_serverless(self) -> None:
-        if is_serverless() and (reason := self.serverless_unsupported_reason()):
-            raise NotAvailableOnServerlessWarning(reason)
-
-    def serverless_unsupported_reason(self) -> str | None:
-        return "stream jobs are not available on serverless" if self.is_stream else None
+    def check_serverless(self) -> None:
+        if is_serverless() and self.is_stream:
+            raise NotAvailableOnServerlessWarning(f"{self}: stream jobs are not available on serverless")
 
     @property
     def is_view(self) -> bool:
@@ -393,7 +390,7 @@ class BaseJob(ABC):
             compute_statistics (bool, optional): Compute table statistics after the run (always done on the
                 first write). Defaults to the job option, else False.
         """
-        self._skip_on_serverless()
+        self.check_serverless()
 
         last_version = None
         last_batch = None

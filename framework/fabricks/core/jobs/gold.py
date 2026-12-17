@@ -10,8 +10,9 @@ from pyspark.sql.types import Row
 
 from fabricks.cdc.nocdc import NoCDC
 from fabricks.cdc.scd0 import SCD0
+from fabricks.context import is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
-from fabricks.core.jobs.base.exception import SkipRunCheckWarning, UnchangedWarning
+from fabricks.core.jobs.base.exception import NotAvailableOnServerlessWarning, SkipRunCheckWarning, UnchangedWarning
 from fabricks.core.jobs.base.job import BaseJob
 from fabricks.core.udfs import UDF_PREFIX, is_registered, register_udf
 from fabricks.metastore.view import create_or_replace_global_temp_view
@@ -146,7 +147,7 @@ class Gold(BaseJob):
             global_temp_view = self._invoker.invoke_job(position="run", path=path, schema_only=schema_only, **kwargs)
             assert global_temp_view is not None, "global_temp_view not found"
 
-            # the child notebook's global temp view; serverless never gets here (see serverless_unsupported_reason)
+            # the child notebook's global temp view; serverless never gets here (see check_serverless)
             df = self.spark.sql(f"select * from global_temp.{global_temp_view}")
 
         elif self.options.table:
@@ -530,10 +531,10 @@ class Gold(BaseJob):
 
         self._generator.drop()
 
-    def serverless_unsupported_reason(self) -> str | None:
-        if self.options.notebook:
-            return "gold notebook jobs are not available on serverless"
-        return super().serverless_unsupported_reason()
+    def check_serverless(self) -> None:
+        super().check_serverless()
+        if is_serverless() and self.options.notebook:
+            raise NotAvailableOnServerlessWarning(f"{self}: gold notebook jobs are not available on serverless")
 
     @property
     def historize_daily(self) -> bool:

@@ -110,6 +110,16 @@ def test_drop_temp_view_matches_the_view_kind(monkeypatch, serverless, dropped):
     getattr(spark.catalog, dropped).assert_called_once_with("x__current")
 
 
+def _runtime(monkeypatch, serverless: bool) -> None:
+    # through the environment, so every module's is_serverless() sees it, not just one patched import
+    monkeypatch.setattr(config_module.config, "serverless", None)
+    monkeypatch.delenv("DATABRICKS_RUNTIME_VERSION", raising=False)
+    if serverless:
+        monkeypatch.setenv("IS_SERVERLESS", "TRUE")
+    else:
+        monkeypatch.delenv("IS_SERVERLESS", raising=False)
+
+
 def _stream_job(monkeypatch):
     job = silver_job(mode="update")
     monkeypatch.setattr(job, "is_stream", True)
@@ -133,7 +143,7 @@ def test_run_skips_unsupported_job_types_on_serverless(make_job, message, monkey
     job = make_job(monkeypatch)
     stub_table(monkeypatch, job)
     stub_run(job, monkeypatch)
-    monkeypatch.setattr("fabricks.core.jobs.base.job.is_serverless", lambda: True)
+    _runtime(monkeypatch, serverless=True)
 
     with pytest.raises(NotAvailableOnServerlessWarning, match=message):
         job.run(invoke=False)
@@ -148,7 +158,7 @@ def test_run_does_not_skip_on_classic(make_job, monkeypatch):
     job = make_job(monkeypatch)
     stub_table(monkeypatch, job)
     stub_run(job, monkeypatch)
-    monkeypatch.setattr("fabricks.core.jobs.base.job.is_serverless", lambda: False)
+    _runtime(monkeypatch, serverless=False)
 
     job.run(invoke=False)
 
@@ -159,7 +169,7 @@ def test_run_runs_table_jobs_on_serverless(monkeypatch):
     job = silver_job(mode="update", stream=False)
     stub_table(monkeypatch, job)
     stub_run(job, monkeypatch)
-    monkeypatch.setattr("fabricks.core.jobs.base.job.is_serverless", lambda: True)
+    _runtime(monkeypatch, serverless=True)
 
     job.run(invoke=False)
 
