@@ -1,11 +1,29 @@
 # Databricks notebook source
 import json
+import os
+from pathlib import Path
+import sys
 
 from databricks.sdk.runtime import dbutils
 from pyspark.sql.functions import col, lit
 
-from fabricks.context import SPARK
-from fabricks.core import get_job
+# A child notebook does not inherit the parent's environment, and fabricks finds its fabricksconfig.json by walking up
+# from the cwd. On serverless the cwd is switched to ../serverless (next to the classic fabricksconfig.json) for the
+# fabricks import only, like runtests.py does with its config_dir widget.
+_cwd = Path.cwd()
+_root = next(p for p in [_cwd, *_cwd.parents] if (p / "fabricksconfig.json").exists())
+sys.path.insert(0, str(_root))  # tests/spark/databricks: the test-only safety module lives there
+if os.environ.get("IS_SERVERLESS", "").upper() == "TRUE" or os.environ.get(
+    "DATABRICKS_RUNTIME_VERSION", ""
+).startswith("client."):
+    os.chdir(_root / "serverless")
+try:
+    from fabricks.context import SPARK
+    from fabricks.core import get_job
+finally:
+    os.chdir(_cwd)
+
+from safety import assert_safe_to_write  # noqa: E402
 
 # COMMAND ----------
 
@@ -32,6 +50,7 @@ variables = json.loads(dbutils.widgets.get("schedule_variables"))
 iter_ = variables.get("iter", 1)
 
 job = get_job(step="bronze", topic=topic, item="scd1")
+assert_safe_to_write({f"raw path of bronze.{topic}.scd1": job.data_path.string})
 df = SPARK.createDataFrame([dict(row) for row in _ROWS[topic]])
 df = df.withColumn("__source", lit(topic)).withColumn("__timestamp", col("__timestamp").cast("timestamp"))
 if not iter_:

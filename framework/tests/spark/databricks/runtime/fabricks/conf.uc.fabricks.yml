@@ -80,3 +80,5 @@
           storage: abfss://test@$standard/dummy
     variables:
       \$standard: bmsstatsteuwfabrickssnd.dfs.core.windows.net
+      # the raw landing zone of the bronze jobs (runtime/bronze/_config.test.yml), separate per suite
+      \$raw: raw

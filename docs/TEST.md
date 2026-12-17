@@ -46,6 +46,9 @@ Databricks execution engine belongs in the Databricks tier.
 The Databricks suite uses `tests/spark/databricks/runtime/` as its fixture
 runtime. `runtests.py` seeds data, resets the runtime, and runs the suite.
 Deploy the bundle before running it; local runs cannot validate this tier.
+`just test-databricks-serverless` runs the same suite on serverless (`fabricks_runtests_serverless`; its own
+`tests/spark/databricks/serverless/fabricksconfig.json` selects `conf.serverless.fabricks.yml` and a separate notebooks folder). It needs the catalog `bms_dna_test_serverless` and never shares a catalog or storage
+folder with the classic job, so the two can run in parallel; serverless also needs access to that storage.
 
 For a new behavior, add the smallest regression test that would fail if the
 behavior regressed. Do not add a Databricks test when a unit or Apache test can

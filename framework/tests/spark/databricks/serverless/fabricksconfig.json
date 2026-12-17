@@ -1,0 +1,6 @@
+{
+  "runtime": "../runtime",
+  "config": "../runtime/fabricks/conf.serverless.fabricks.yml",
+  "notebooks": "notebooks",
+  "job_config_from_yaml": true
+}

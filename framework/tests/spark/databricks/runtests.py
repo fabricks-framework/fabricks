@@ -5,6 +5,8 @@
 
 import logging
 from logging import INFO
+import os
+from pathlib import Path
 import sys
 
 # tests/ is on the workspace-files FUSE mount, which can't write __pycache__ (OSError 95); this must run
@@ -14,8 +16,25 @@ sys.dont_write_bytecode = True
 from databricks.sdk.runtime import dbutils  # noqa: E402
 import pytest  # noqa: E402
 
-from fabricks.context import CATALOG, IS_UNITY_CATALOG, SPARK  # noqa: E402
-from fabricks.context.log import DEFAULT_LOGGER  # noqa: E402
+# fabricks reads its fabricksconfig.json by walking up from the cwd, and that import builds the Spark session, so the
+# widgets are read first. `config_dir` (a folder with its own fabricksconfig.json, e.g. serverless) is the cwd for
+# that import only. Children started through dbutils.notebook.run find the same folder themselves (see
+# runtime/bronze/bronze/pre_run/notebook.py); the defaults (no config_dir, bms_dna_test) are the classic job's.
+dbutils.widgets.text("config_dir", "", "Folder with the fabricksconfig.json to use (empty: the default lookup)")
+dbutils.widgets.text("catalog", "bms_dna_test", "Catalog this run is allowed to run on")
+config_dir = dbutils.widgets.get("config_dir")
+expected_catalog = dbutils.widgets.get("catalog")
+
+_cwd = Path.cwd()
+if config_dir:
+    os.chdir(config_dir)
+try:
+    from fabricks.context import CATALOG, IS_UNITY_CATALOG, SPARK
+    from fabricks.context.log import DEFAULT_LOGGER
+finally:
+    os.chdir(_cwd)
+
+from safety import assert_safe_to_write  # noqa: E402
 
 # COMMAND ----------
 
@@ -34,12 +53,15 @@ runtests = dbutils.widgets.get("runtests").lower() == "true"
 
 # COMMAND ----------
 
+# Hard-coded allow-list of catalogs and storage; checks what fabricks resolved, whatever the widgets say.
+assert_safe_to_write()
+
 # Check the live session catalog, not just CATALOG: the config only shows what add_catalog_to_spark asked for,
 # and armageddon on the wrong catalog is unrecoverable.
 if IS_UNITY_CATALOG:
     current_catalog = SPARK.catalog.currentCatalog()
-    assert current_catalog == "bms_dna_test", (
-        f"unity catalog run must target bms_dna_test, but spark is on {current_catalog!r} (config: {CATALOG!r})"
+    assert current_catalog == expected_catalog, (
+        f"unity catalog run must target {expected_catalog}, but spark is on {current_catalog!r} (config: {CATALOG!r})"
     )
 
 # COMMAND ----------

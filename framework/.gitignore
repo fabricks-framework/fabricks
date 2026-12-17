@@ -6,6 +6,7 @@ __pycache__/
 # Distribution / packaging
 build/
 dist/
+dist-serverless/
 *.egg-info/
 
 # Unit test / coverage reports

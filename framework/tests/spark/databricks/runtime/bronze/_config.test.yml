@@ -19,7 +19,7 @@
     tags: [test, skip_unchanged]
     options:
       mode: register
-      uri: abfss://test@$standard/raw/delta/king
+      uri: abfss://test@$standard/$raw/delta/king
       keys: [id]
     invoker_options:
       pre_run:
@@ -31,7 +31,7 @@
     tags: [test]
     options:
       mode: register
-      uri: abfss://test@$standard/raw/delta/queen
+      uri: abfss://test@$standard/$raw/delta/queen
       keys: [id]
     invoker_options:
       pre_run:
@@ -49,7 +49,7 @@
     tags: [test]
     options:
       mode: append
-      uri: abfss://test@$standard/raw/king
+      uri: abfss://test@$standard/$raw/king
       parser: dummy
       keys: [id]
       source: king
