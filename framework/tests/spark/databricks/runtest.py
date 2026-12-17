@@ -63,34 +63,14 @@ logging.getLogger("dags").setLevel("CRITICAL")
 
 # COMMAND ----------
 
-# Same as runtests.py: the Jobs API doesn't surface a notebook task's stdout, so failures go in the AssertionError.
+from pytest_report import RunReport  # noqa: E402
 
-
-class _FailureCollector:
-    def __init__(self) -> None:
-        self.failures: list[str] = []
-
-    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        if report.failed and report.when != "teardown":
-            lines = report.longreprtext.splitlines()
-            detail = next((line for line in lines if line.startswith("E ")), lines[-1] if lines else "")
-            self.failures.append(f"{report.nodeid}: {detail}")
-
-    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
-        if report.failed:
-            lines = report.longreprtext.splitlines()
-            detail = next((line for line in lines if line.startswith("E ")), lines[-1] if lines else "")
-            self.failures.append(f"{report.nodeid} (collection): {detail}")
-
-
-# COMMAND ----------
-
-collector = _FailureCollector()
-res = pytest.main([*test_paths, "-vv", "--tb=long", "-s", "-p", "no:cacheprovider"], plugins=[collector])
+report = RunReport()
+res = pytest.main([*test_paths, "-vv", "--tb=long", "-s", "-p", "no:cacheprovider"], plugins=[report])
 if res != 0:
-    summary = "\n".join(collector.failures) or "(no per-test failure detail collected)"
-    raise AssertionError(f"test(s) failed:\n{summary}")
+    raise AssertionError(report.failure_message("test(s) failed"))
 
 # COMMAND ----------
 
-dbutils.notebook.exit(value="exit (0)")  # type: ignore
+# the summary line, so the run's result shows the counts without opening its output
+dbutils.notebook.exit(value=report.summary())  # type: ignore

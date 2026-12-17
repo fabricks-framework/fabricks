@@ -92,32 +92,14 @@ if runtests:
     DEFAULT_LOGGER.setLevel("CRITICAL")
     logging.getLogger("dags").setLevel("CRITICAL")
 
-    class _FailureCollector:
-        def __init__(self) -> None:
-            self.failures: list[str] = []
+    from pytest_report import RunReport
 
-        def _detail(self, report: pytest.TestReport | pytest.CollectReport) -> str:
-            # The tail, not the first "E" line: for exceptions raised several frames down, the chained causes
-            # and the failing call site are not in the first line.
-            lines = report.longreprtext.splitlines()
-            return "\n    ".join(lines[-25:]) if lines else ""
-
-        def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-            if report.failed and report.when != "teardown":
-                self.failures.append(f"{report.nodeid}:\n    {self._detail(report)}")
-
-        def pytest_collectreport(self, report: pytest.CollectReport) -> None:
-            # Collection errors never reach pytest_runtest_logreport, so the summary would have no detail.
-            if report.failed:
-                self.failures.append(f"{report.nodeid} (collection):\n    {self._detail(report)}")
-
-    # The Jobs API doesn't capture a notebook task's stdout, so failures are also put in the AssertionError.
-    collector = _FailureCollector()
-    res = pytest.main([".", "-vv", "--tb=long", "-s", "-p", "no:cacheprovider"], plugins=[collector])
+    report = RunReport()
+    res = pytest.main([".", "-vv", "--tb=long", "-s", "-p", "no:cacheprovider"], plugins=[report])
     if res != 0:
-        summary = "\n".join(collector.failures) or "(no per-test failure detail collected)"
-        raise AssertionError(f"databricks integration tests failed:\n{summary}")
+        raise AssertionError(report.failure_message("databricks integration tests failed"))
 
 # COMMAND ----------
 
-dbutils.notebook.exit(value="exit (0)")  # type: ignore
+# the summary line, so the run's result shows the counts without opening its output
+dbutils.notebook.exit(value=report.summary() if runtests else "exit (0)")  # type: ignore
