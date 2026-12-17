@@ -29,6 +29,13 @@ class MaintenanceError(CustomError):
     log_message: ClassVar[str] = "fail to maintain"
 
 
+class JobConfigError(FabricksError):
+    """The job's options contradict each other; raised before anything is read or written, so nothing to restore."""
+
+    should_restore: ClassVar[bool] = False
+    log_message: ClassVar[str] = "invalid job options"
+
+
 class CheckError(FabricksError):
     is_stale: ClassVar[bool] = False
     should_restore: ClassVar[bool] = False

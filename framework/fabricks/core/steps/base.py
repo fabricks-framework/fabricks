@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any, Literal
 
+from pydantic import ValidationError
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import expr, md5
 from pyspark.sql.types import Row
@@ -26,7 +27,9 @@ from fabricks.context import (
 )
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.dependencies import check_dependencies
+from fabricks.core.jobs.base.exception import JobConfigError
 from fabricks.core.jobs.get_job import get_job, get_job_internal
+from fabricks.core.jobs.get_job_conf import build_job_conf, job_conf_violations
 from fabricks.core.read import read_yaml
 from fabricks.core.steps._types import Timeouts
 from fabricks.core.steps.get_step_conf import get_step_conf
@@ -475,7 +478,30 @@ class BaseStep:
         DEFAULT_LOGGER.info("update tables list", extra={"label": self})
         NoCDC("fabricks", self.name, "tables").delete_missing(df, keys=["job_id"])
 
+    def check_job_confs(self) -> None:
+        """Raise one JobConfigError listing the option violations of every job of the step, from its YAML."""
+        violations: list[str] = []
+        for row in self.get_jobs_iter():
+            try:
+                conf = build_job_conf(self.name, {**row})
+            except ValidationError as e:
+                # persisting the raw yaml of a row that cannot be built would break every later run of the job
+                first = e.errors()[0]
+                where = ".".join(str(p) for p in first["loc"])
+                violations.append(
+                    f"{self.name}.{row.get('topic')}_{row.get('item')}: invalid job config "
+                    f"({e.error_count()} error(s), first: {where}: {first['msg']})"
+                )
+                continue
+            violations += job_conf_violations(self.name, conf)
+
+        if violations:
+            raise JobConfigError(f"{self}: invalid job options:\n  " + "\n  ".join(violations))
+
     def update_configurations(self, drop: bool | None = False) -> None:
+        # first, so that an invalid config is never persisted: jobs are built from it
+        self.check_job_confs()
+
         df = self.get_jobs()
 
         DEFAULT_LOGGER.info("update configurations", extra={"label": self})
@@ -538,30 +564,38 @@ def _referenced_job_id(error: object, name_to_job_id: dict[str, str]) -> str | N
 
 
 # to avoid AttributeError: can't pickle local object
+def _label(row: Row) -> str:
+    return f"{row['step']}.{row['topic']}_{row['item']}"
+
+
+# The job is built inside the try in all three: an invalid job config (JobConfigError) fails that job only.
 def _get_dependencies(row: Row) -> dict[str, Any]:
-    job = get_job_internal(step=row["step"], job_id=row["job_id"], conf=row)
+    label: Any = _label(row)
     try:
+        job = label = get_job_internal(step=row["step"], job_id=row["job_id"], conf=row)
         return {"job": str(job), "dependencies": job.get_dependencies()}
     except Exception as e:
-        DEFAULT_LOGGER.exception("fail to get dependencies", extra={"label": job})
-        return {"job": str(job), "job_id": row["job_id"], "error": e}
+        DEFAULT_LOGGER.exception("fail to get dependencies", extra={"label": label})
+        return {"job": str(label), "job_id": row["job_id"], "error": e}
 
 
 def _create_db_object(row: Row) -> dict[str, Any]:
-    job = get_job_internal(step=row["step"], job_id=row["job_id"], conf=row)
+    label: Any = _label(row)
     try:
+        job = label = get_job_internal(step=row["step"], job_id=row["job_id"], conf=row)
         job.create()
         return {"job": str(job), "job_id": row["job_id"]}
     except Exception as e:
-        DEFAULT_LOGGER.exception("fail to create db object", extra={"label": job})
-        return {"job": str(job), "job_id": row["job_id"], "error": e}
+        DEFAULT_LOGGER.exception("fail to create db object", extra={"label": label})
+        return {"job": str(label), "job_id": row["job_id"], "error": e}
 
 
 def _register(row: Row) -> dict[str, Any]:
-    job = get_job(step=row["step"], topic=row["topic"], item=row["item"])
+    label: Any = _label(row)
     try:
+        job = label = get_job(step=row["step"], topic=row["topic"], item=row["item"])
         job.register()
         return {"job": str(job)}
     except Exception as e:
-        DEFAULT_LOGGER.exception("fail to get dependencies", extra={"label": job})
-        return {"job": str(job), "error": e}
+        DEFAULT_LOGGER.exception("fail to register", extra={"label": label})
+        return {"job": str(label), "error": e}

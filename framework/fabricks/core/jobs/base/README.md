@@ -564,6 +564,8 @@ The day is taken after rectify, so a key missing from the day's last `reload` sn
 
 In `mode: update`, a run reads from the latest loaded day (per `__source`; a delete counts as loaded that day) and nothing before it. For a key whose current version starts on that day, an upsert updates the version in place and a delete removes it (with soft delete the previous version, closed the day before, is flagged `__is_deleted`). A key deleted and sent again the same day gets that flag cleared and a new version from the day. For any other key a new day closes the current version the day before and inserts. A delta without the latest day changes nothing.
 
+`correct_valid_from` is off for `historize_daily` jobs (their first `__valid_from` stays the real day, which a same-day rerun needs to update in place) and cannot be set to `true`: a `JobConfigError` is raised when the job runs or is created.
+
 Can also be set on the gold step (`options.historize_daily`) as the default for its scd2 jobs; a job's own value wins.
 
 **Use Case:** Shrink daily-reported SCD2 tables (stock, open orders) whose source snapshots several times a day.

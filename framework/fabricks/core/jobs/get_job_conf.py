@@ -3,7 +3,9 @@ from typing import overload
 
 from pyspark.sql.types import Row
 
-from fabricks.context import IS_JOB_CONFIG_FROM_YAML, SPARK, Bronzes, Golds, Silvers
+from fabricks.context import IS_JOB_CONFIG_FROM_YAML, SPARK, STEPS, Bronzes, Golds, Silvers
+from fabricks.core.jobs.base.exception import JobConfigError
+from fabricks.core.jobs.base.option_rules import job_option_violations
 from fabricks.models import JobConf, get_job_id
 
 
@@ -29,7 +31,23 @@ def clear_job_conf_cache() -> None:
     _get_step_rows.cache_clear()
 
 
-def get_job_conf_internal(step: str, row: Row | dict) -> JobConf:
+def _layer(step: str) -> str:
+    return "bronze" if step in Bronzes else "silver" if step in Silvers else "gold"
+
+
+def job_conf_violations(step: str, conf: JobConf) -> list[str]:
+    """Every incompatible option combination of the job, resolved with its step's defaults. Builds no job."""
+    return job_option_violations(_layer(step), conf, STEPS[step].options)
+
+
+def check_job_conf(step: str, conf: JobConf) -> None:
+    """Raise one JobConfigError listing every violation of the job's options."""
+    if violations := job_conf_violations(step, conf):
+        raise JobConfigError("invalid job options:\n  " + "\n  ".join(violations))
+
+
+def build_job_conf(step: str, row: Row | dict) -> JobConf:
+    """The validated conf of a job row, without the option rules (the step check collects those itself)."""
     row = _row_dict(row)
 
     # Add step to row data (job_id will be computed automatically)
@@ -54,6 +72,34 @@ def get_job_conf_internal(step: str, row: Row | dict) -> JobConf:
     raise ValueError(f"{step} not found")
 
 
+def _find_row_by_job_id(step: str, job_id: str) -> dict | None:
+    return next(
+        (
+            d
+            for d in _get_step_rows(step)
+            if (d.get("job_id") or get_job_id(step=step, topic=d["topic"], item=d["item"])) == job_id
+        ),
+        None,
+    )
+
+
+def get_job_name(step: str, job_id: str) -> str | None:
+    """`<step>.<topic>_<item>` from the raw row, without validating it, so a job whose conf is invalid can still be
+    logged under its own name."""
+    try:
+        row = _find_row_by_job_id(step, job_id)
+        topic, item = (row or {}).get("topic"), (row or {}).get("item")
+    except Exception:
+        return None
+    return f"{step}.{topic}_{item}" if topic and item else None
+
+
+def get_job_conf_internal(step: str, row: Row | dict) -> JobConf:
+    conf = build_job_conf(step, row)
+    check_job_conf(step, conf)
+    return conf
+
+
 @overload
 def get_job_conf(step: str, *, job_id: str, row: Row | dict | None = None) -> JobConf: ...
 
@@ -76,14 +122,7 @@ def get_job_conf(
     assert rows, f"{step} not found"
 
     if job_id:
-        conf = next(
-            (
-                d
-                for d in rows
-                if (d.get("job_id") or get_job_id(step=step, topic=d["topic"], item=d["item"])) == job_id
-            ),
-            None,
-        )
+        conf = _find_row_by_job_id(step, job_id)
         if conf is None:
             raise ValueError(f"job not found ({step}, {job_id})")
 

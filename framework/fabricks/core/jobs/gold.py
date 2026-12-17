@@ -14,6 +14,7 @@ from fabricks.context import is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.jobs.base.exception import NotAvailableOnServerlessWarning, SkipRunCheckWarning, UnchangedWarning
 from fabricks.core.jobs.base.job import BaseJob
+from fabricks.core.jobs.base.option_rules import resolve_historize_daily
 from fabricks.core.udfs import UDF_PREFIX, is_registered, register_udf
 from fabricks.metastore.view import create_or_replace_global_temp_view
 from fabricks.models import JobDependency, JobGoldOptions, RegisterOptions, StepGoldConf, StepGoldOptions
@@ -369,14 +370,15 @@ class Gold(BaseJob):
         if self._resolver.mode == "memory":
             context["mode"] = "complete"
 
-        # correct __valid_from
+        # correct __valid_from; off for historize_daily (an explicit true there is rejected by option_rules)
         if self._resolver.change_data_capture == "scd2":
             context["correct_valid_from"] = (
-                self.options.correct_valid_from if self.options.correct_valid_from is not None else True
+                self.options.correct_valid_from
+                if self.options.correct_valid_from is not None
+                else not self.historize_daily
             )
 
         if self.historize_daily:
-            assert self._resolver.change_data_capture == "scd2", "historize_daily only allowed in scd2"
             assert "__key" in df.columns, "historize_daily requires a __key column"
             context["historize_daily"] = True
 
@@ -538,10 +540,9 @@ class Gold(BaseJob):
 
     @property
     def historize_daily(self) -> bool:
-        if self.options.historize_daily is not None:
-            return self.options.historize_daily
-        # the step default only targets scd2 jobs, so it never trips the scd2 assert on the step's other jobs
-        return self._resolver.change_data_capture == "scd2" and bool(self.step_conf.options.historize_daily)
+        return resolve_historize_daily(
+            self.options.historize_daily, self._resolver.change_data_capture, self.step_conf.options.historize_daily
+        )
 
     @property
     def cdc_last_timestamp(self) -> NoCDC:

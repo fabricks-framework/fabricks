@@ -214,3 +214,14 @@ def test_intra_day_snapshot_drops_missing_keys(local_spark, fresh_job, item, ope
 
     _run(job, local_spark, batch(run2), columns, reload=True)
     assert _history(job) == incremental, "a reload rebuilds the same daily history"
+
+
+def test_a_same_day_rerun_with_the_default_options_updates_the_first_version_in_place(local_spark, fresh_job):
+    # `correct_valid_from` defaults to true on gold; it would move the first load's __valid_from to 1900-01-01, so the
+    # rerun would not find the day's version and would close it and insert a second one
+    job = fresh_job("gold", "cdc", "historize_daily_defaults")
+    _run(job, local_spark, [("a", "a1", "upsert", f"{D1} 09:00:00")])
+
+    _run(job, local_spark, [("a", "a2", "upsert", f"{D1} 15:00:00")])
+
+    assert _history(job) == [("a", "a2", D1, OPEN, True, False)]
