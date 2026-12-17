@@ -103,7 +103,7 @@ def test_variable_substitution_fabricks_variable_env_overrides_path_options(fixt
     runtime = RuntimeConf.model_validate(conf_data)
 
     assert runtime.options.workers == 32
-    assert runtime.options.catalog == "stg_prd_dwh"
+    assert runtime.options.catalog == "prod_catalog"
 
 
 def test_variable_substitution_fabricks_variable_env_overrides_inline(fixtures_dir: Path, monkeypatch) -> None:

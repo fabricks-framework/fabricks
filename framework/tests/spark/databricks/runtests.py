@@ -19,11 +19,11 @@ import pytest  # noqa: E402
 # fabricks reads its fabricksconfig.json by walking up from the cwd, and that import builds the Spark session, so the
 # widgets are read first. `config_dir` (a folder with its own fabricksconfig.json, e.g. serverless) is the cwd for
 # that import only. Children started through dbutils.notebook.run find the same folder themselves (see
-# runtime/bronze/bronze/pre_run/notebook.py); the defaults (no config_dir, bms_dna_test) are the classic job's.
+# runtime/bronze/bronze/pre_run/notebook.py); the defaults (no config_dir, no catalog) are the classic job's.
 dbutils.widgets.text("config_dir", "", "Folder with the fabricksconfig.json to use (empty: the default lookup)")
-dbutils.widgets.text("catalog", "bms_dna_test", "Catalog this run is allowed to run on")
+dbutils.widgets.text("catalog", "", "Catalog this run must be on (empty: the one the allow-list gives this runtime)")
 config_dir = dbutils.widgets.get("config_dir")
-expected_catalog = dbutils.widgets.get("catalog")
+widget_catalog = dbutils.widgets.get("catalog")
 
 _cwd = Path.cwd()
 if config_dir:
@@ -34,7 +34,7 @@ try:
 finally:
     os.chdir(_cwd)
 
-from safety import assert_safe_to_write  # noqa: E402
+from safety import assert_safe_to_write, expected_catalog  # noqa: E402
 
 # COMMAND ----------
 
@@ -53,15 +53,16 @@ runtests = dbutils.widgets.get("runtests").lower() == "true"
 
 # COMMAND ----------
 
-# Hard-coded allow-list of catalogs and storage; checks what fabricks resolved, whatever the widgets say.
+# The allow-list (safety.local.yml) of catalogs and storage; checks what fabricks resolved, whatever the widgets say.
 assert_safe_to_write()
 
 # Check the live session catalog, not just CATALOG: the config only shows what add_catalog_to_spark asked for,
 # and armageddon on the wrong catalog is unrecoverable.
 if IS_UNITY_CATALOG:
     current_catalog = SPARK.catalog.currentCatalog()
-    assert current_catalog == expected_catalog, (
-        f"unity catalog run must target {expected_catalog}, but spark is on {current_catalog!r} (config: {CATALOG!r})"
+    target_catalog = widget_catalog or expected_catalog()
+    assert current_catalog == target_catalog, (
+        f"unity catalog run must target {target_catalog}, but spark is on {current_catalog!r} (config: {CATALOG!r})"
     )
 
 # COMMAND ----------

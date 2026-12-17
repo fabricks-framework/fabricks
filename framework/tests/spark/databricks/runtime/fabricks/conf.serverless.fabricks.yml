@@ -1,7 +1,8 @@
 # The serverless twin of conf.uc.fabricks.yml (job fabricks_runtests_serverless): the same config with its own
 # catalog and its own storage folder (abfss://test@$standard/serverless/...), so that it can run in parallel with
 # the classic job. Keep the two files in sync: `diff conf.uc.fabricks.yml conf.serverless.fabricks.yml`
-# should only show name, encryption_key, catalog, the /serverless storage prefix and $raw.
+# should only show name, encryption_key and the /serverless storage prefix; the values (catalog, $raw, ...) come from
+# variables.serverless.yml, which serverless/fabricksconfig.json points at (copy variables.serverless.example.yml).
 ---
 # The only runtime config for the Databricks test tier -- Unity Catalog,
 # no hive_metastore variant. A hive twin used to live at conf.fabricks.yml;
@@ -16,11 +17,11 @@
 - conf:
     name: test_serverless
     options:
-      secret_scope: bmskv
+      secret_scope: $secret_scope
       # serverless has no cluster env vars: the encryption key is read from the scope
-      encryption_key: encryption-key
+      encryption_key: $encryption_key
       type_widening: true
-      catalog: bms_dna_test_serverless
+      catalog: $catalog
       unity_catalog: true
       timeouts:
         step: 3600
@@ -84,7 +85,3 @@
       - name: expected
         path_options:
           storage: abfss://test@$standard/serverless/dummy
-    variables:
-      \$standard: bmsstatsteuwfabrickssnd.dfs.core.windows.net
-      # the raw landing zone of the bronze jobs (runtime/bronze/_config.test.yml), separate per suite
-      \$raw: serverless/raw

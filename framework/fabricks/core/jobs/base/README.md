@@ -1081,7 +1081,7 @@ On Databricks serverless (detected from `IS_SERVERLESS` / `DATABRICKS_RUNTIME_VE
 - Table jobs work (silver jobs default to `stream: true`, so set `stream: false`); temp views are session temp views instead of global ones.
 - Detection is automatic; set `FABRICKS_IS_SERVERLESS` (or `serverless` in the config) to force it either way, e.g. for databricks-connect from a local machine.
 - Stream jobs and gold notebook jobs are skipped with a `NotAvailableOnServerlessWarning` (status SKIPPED), before anything is read or written.
-- Serverless needs network and storage access to the tables' storage; in our workspace it got `UNAUTHORIZED_ACCESS` reading external tables that classic reads fine.
+- Serverless needs network and storage access to the tables' storage (an external location it is allowed to read); without it reads fail with `UNAUTHORIZED_ACCESS`.
 - There are no cluster env vars (`spark_env_vars`): the storage account key is read from the secret scope as `<storage account>-access-key` when `FABRICKS_ACCESS_KEY` is not set, and the encryption key needs the runtime option `options.encryption_key` (the secret's name in `secret_scope`).
 - The delta defaults (`autoMerge`, `resolveMergeUpdateStructsByName`) are not set. A `spark_options.sql` entry the platform refuses (`CONFIG_NOT_AVAILABLE`) is skipped with a warning.
 

@@ -9,6 +9,10 @@ include:
 bundle:  # Required.
   name: fabricks_test
 sync:
+  include:
+    # gitignored, but the workspace needs them: the values of the workspace under test (see the *.example files)
+    - tests/spark/databricks/runtime/fabricks/variables.*.yml
+    - tests/spark/databricks/safety.local.yml
   exclude:
     # Plain-tier fixtures include an .ipynb/.py notebook pair that bundle sync
     # maps to the same remote path and rejects.
@@ -113,8 +117,6 @@ resources:
           default: 'True'
         - name: config_dir
           default: serverless
-        - name: catalog
-          default: bms_dna_test_serverless
       environments:
         - environment_key: fabricks
           spec:
@@ -139,10 +141,9 @@ resources:
               armageddon: '{{job.parameters.armageddon}}'
               runtests: '{{job.parameters.runtests}}'
               config_dir: '{{job.parameters.config_dir}}'
-              catalog: '{{job.parameters.catalog}}'
           environment_key: fabricks
 targets:
-  # The only target: 'test', workspace 89... . Single persistent
+  # The only target: 'test'. Single persistent
   # interactive cluster plus the automated job-cluster-based test job,
   # both deployed here -- no separate dev target/workspace.
   test:

@@ -87,7 +87,7 @@ deploy:
 test-databricks: deploy
     scripts/run_logged.sh databricks databricks bundle run fabricks_test_job -t test
 
-# Deploy the bundle and run the Databricks test suite on serverless (own catalog bms_dna_test_serverless, so it can run in parallel with test-databricks)
+# Deploy the bundle and run the Databricks test suite on serverless (own catalog and storage, so it can run in parallel with test-databricks)
 test-databricks-serverless: deploy
     scripts/run_logged.sh databricks-serverless databricks bundle run fabricks_test_job_serverless -t test
 

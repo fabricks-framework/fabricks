@@ -79,10 +79,10 @@ def dbutils_secrets(monkeypatch):
 
 def test_encryption_key_option_reads_the_secret_scope(monkeypatch, dbutils_secrets):
     monkeypatch.setenv("FABRICKS_ENCRYPTION_KEY", "enc-from-env")
-    job = _bronze_job(monkeypatch, encryption_key="encryption-key")
+    job = _bronze_job(monkeypatch, encryption_key="test_encryption_key")
 
     assert "enc-from-scope" in _encrypt(job)
-    dbutils_secrets.secrets.get.assert_called_once_with(scope="scope", key="encryption-key")
+    dbutils_secrets.secrets.get.assert_called_once_with(scope="scope", key="test_encryption_key")
 
 
 def test_encryption_key_without_option_is_read_from_env(monkeypatch, dbutils_secrets):

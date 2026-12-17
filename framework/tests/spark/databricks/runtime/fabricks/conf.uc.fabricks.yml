@@ -9,12 +9,15 @@
 # add_credentials_to_spark when unity_catalog is on
 # (fabricks/context/spark_session.py:67), so it would be dead config here --
 # the account key arrives via the cluster's FABRICKS_ACCESS_KEY env var.
+#
+# The workspace-specific values ($catalog, $secret_scope, $standard, $raw) come from variables.test.yml, which
+# fabricksconfig.json points at; copy variables.test.example.yml and fill it in.
 - conf:
     name: test
     options:
-      secret_scope: bmskv
+      secret_scope: $secret_scope
       type_widening: true
-      catalog: bms_dna_test
+      catalog: $catalog
       unity_catalog: true
       timeouts:
         step: 3600
@@ -78,7 +81,3 @@
       - name: expected
         path_options:
           storage: abfss://test@$standard/dummy
-    variables:
-      \$standard: bmsstatsteuwfabrickssnd.dfs.core.windows.net
-      # the raw landing zone of the bronze jobs (runtime/bronze/_config.test.yml), separate per suite
-      \$raw: raw

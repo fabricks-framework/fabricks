@@ -1,3 +1,3 @@
-# BMS DNA Fabricks Metastore
+# Fabricks Metastore
 
 Metastore - Fabricks
