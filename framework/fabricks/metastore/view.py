@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pandas as pd
 
-from fabricks.context import SPARK
+from fabricks.context import SPARK, is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.metastore.dbobject import DbObject
 from fabricks.utils._types import DataFrameLike, SparkSessionLike
@@ -27,7 +27,11 @@ class View(DbObject):
             for d in dependencies:
                 df = df.join(d.limit(0), how="leftanti")
 
-        df.createOrReplaceGlobalTempView(uuid)
+        if is_serverless():
+            # serverless refuses global temp views; a session view is only visible in this notebook
+            df.createOrReplaceTempView(uuid)
+        else:
+            df.createOrReplaceGlobalTempView(uuid)
         return uuid
 
 
@@ -43,7 +47,20 @@ def create_or_replace_global_temp_view(
     if job is None:
         job = name.split("__")[0]
 
+    if is_serverless():
+        # serverless refuses global temp views (NOT_SUPPORTED_WITH_SERVERLESS)
+        DEFAULT_LOGGER.debug(f"create temp view {name}", extra={"label": job})
+        df.createOrReplaceTempView(name)
+        return name
+
     DEFAULT_LOGGER.debug(f"create global temp view {name}", extra={"label": job})
     df.createOrReplaceGlobalTempView(name)
 
     return f"global_temp.{name}"
+
+
+def drop_temp_view(spark: SparkSessionLike, name: str) -> None:
+    if is_serverless():
+        spark.catalog.dropTempView(name)
+    else:
+        spark.catalog.dropGlobalTempView(name)

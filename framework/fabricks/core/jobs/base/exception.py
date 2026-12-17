@@ -6,13 +6,40 @@ from pyspark.sql import DataFrame
 from fabricks.metastore.table import SchemaDiff
 
 
-class CustomError(Exception):
+class FabricksError(Exception):
+    """Base of the errors Job.run() handles by declaration instead of by type.
+
+    Restoring is the default so that a new error type fails safe and never leaves a half-written table.
+    """
+
+    is_stale: ClassVar[bool] = False  # expected outcome: logged at debug, not as an error
+    should_restore: ClassVar[bool] = True  # roll the table back to the pre-run version
+    should_retry: ClassVar[bool] = False  # a stream job re-runs once; only unexpected errors are worth a retry
+    log_message: ClassVar[str] = "fail to run"
+
+
+class CustomError(FabricksError):
     pass
 
 
-class CheckError(Exception):
+class MaintenanceError(CustomError):
+    """Maintenance failed after a committed load that it cannot change, so the job fails without a restore."""
+
+    should_restore: ClassVar[bool] = False
+    log_message: ClassVar[str] = "fail to maintain"
+
+
+class JobConfigError(FabricksError):
+    """The job's options contradict each other; raised before anything is read or written, so nothing to restore."""
+
+    should_restore: ClassVar[bool] = False
+    log_message: ClassVar[str] = "invalid job options"
+
+
+class CheckError(FabricksError):
     is_stale: ClassVar[bool] = False
     should_restore: ClassVar[bool] = False
+    log_message: ClassVar[str] = "fail to pass check"
 
     def __init__(self, message: str, dataframe: DataFrame | None = None) -> None:
         self.message = message
@@ -42,7 +69,8 @@ class PostRunCheckWarning(CheckWarning):
 
 
 class InvokeException(CustomError):  # noqa: N818 - matches CustomError/CheckError's naming, not part of this cleanup
-    pass
+    should_restore: ClassVar[bool] = False
+    log_message: ClassVar[str] = "fail to run invoker"
 
 
 class PreRunInvokeException(InvokeException):
@@ -55,6 +83,10 @@ class PostRunInvokeException(InvokeException):
 
 class SkipWarning(CheckError):  # noqa: N818 - warning, not an error; kept as-is (widely used name, not part of this cleanup)
     is_stale: ClassVar[bool] = True
+
+
+class NotAvailableOnServerlessWarning(SkipWarning):
+    """The job type cannot run on Databricks serverless, so the run is skipped before it touches anything."""
 
 
 class SkipRunCheckWarning(SkipWarning):
@@ -71,7 +103,9 @@ class UnchangedWarning(CheckWarning):
     configured not to run at all (check_options.skip / time-window)."""
 
 
-class SchemaDriftError(Exception):
+class SchemaDriftError(FabricksError):
+    should_retry: ClassVar[bool] = True  # a stream job has always retried a drift once
+
     @staticmethod
     def from_diffs(_table: str, diffs: Sequence[SchemaDiff]) -> "SchemaDriftError":
         out = []

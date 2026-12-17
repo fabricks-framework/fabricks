@@ -558,9 +558,13 @@ When `True` and using SCD2, sets the `__valid_from` timestamp of the earliest re
 **Type:** `Optional[bool]`
 **Default:** `None`
 
-SCD2 only. When `True`, truncates `__timestamp` to the day and keeps one version per key and day: the day's latest snapshot. Intra-day changes are dropped, and a day whose latest snapshot equals the previous version adds no version. Days follow the Spark session timezone.
+SCD2 only. When `True`, keeps one version per key and day: the key's last operation of the day (a delete included). `__valid_from` and `__valid_to` are `DATE` columns and `__valid_to` is inclusive (the next version's day minus one day; open end `9999-12-31`). Intra-day changes are dropped, and a day whose last state equals the previous version adds no version. Days follow the Spark session timezone.
 
-In `mode: update`, every run replaces the last loaded day in the same MERGE: it deletes that day's versions, reopens the versions they closed unless the batch closes them again, and reloads the day. A rerun on the same day, or a later run that sees more snapshots of that day, therefore replaces the day's version. The source must still hold the whole last loaded day. Existing tables are only compacted by a full reload.
+The day is taken after rectify, so a key missing from the day's last `reload` snapshot is deleted that day. A key that simply stops appearing in a plain snapshot is not deleted, as in any update: deletes need explicit `delete` rows or `reload` snapshots.
+
+In `mode: update`, a run reads from the latest loaded day (per `__source`; a delete counts as loaded that day) and nothing before it. For a key whose current version starts on that day, an upsert updates the version in place and a delete removes it (with soft delete the previous version, closed the day before, is flagged `__is_deleted`). A key deleted and sent again the same day gets that flag cleared and a new version from the day. For any other key a new day closes the current version the day before and inserts. A delta without the latest day changes nothing.
+
+`correct_valid_from` is off for `historize_daily` jobs (their first `__valid_from` stays the real day, which a same-day rerun needs to update in place) and cannot be set to `true`: a `JobConfigError` is raised when the job runs or is created.
 
 Can also be set on the gold step (`options.historize_daily`) as the default for its scd2 jobs; a job's own value wins.
 
@@ -1067,6 +1071,19 @@ SparkOptions(
     }
 )
 ```
+
+### Serverless
+
+Serverless support is experimental; use it with caution.
+
+On Databricks serverless (detected from `IS_SERVERLESS` / `DATABRICKS_RUNTIME_VERSION=client.*`) Fabricks logs a startup warning and adapts:
+
+- Table jobs work (silver jobs default to `stream: true`, so set `stream: false`); temp views are session temp views instead of global ones.
+- Detection is automatic; set `FABRICKS_IS_SERVERLESS` (or `serverless` in the config) to force it either way, e.g. for databricks-connect from a local machine.
+- Stream jobs and gold notebook jobs are skipped with a `NotAvailableOnServerlessWarning` (status SKIPPED), before anything is read or written.
+- Serverless needs network and storage access to the tables' storage (an external location it is allowed to read); without it reads fail with `UNAUTHORIZED_ACCESS`.
+- There are no cluster env vars (`spark_env_vars`): the storage account key is read from the secret scope as `<storage account>-access-key` when `FABRICKS_ACCESS_KEY` is not set, and the encryption key needs the runtime option `options.encryption_key` (the secret's name in `secret_scope`).
+- The delta defaults (`autoMerge`, `resolveMergeUpdateStructsByName`) are not set. A `spark_options.sql` entry the platform refuses (`CONFIG_NOT_AVAILABLE`) is skipped with a warning.
 
 ---
 

@@ -9,6 +9,10 @@ include:
 bundle:  # Required.
   name: fabricks_test
 sync:
+  include:
+    # gitignored, but the workspace needs them: the values of the workspace under test (see the *.example files)
+    - tests/spark/databricks/runtime/fabricks/variables.*.yml
+    - tests/spark/databricks/safety.local.yml
   exclude:
     # Plain-tier fixtures include an .ipynb/.py notebook pair that bundle sync
     # maps to the same remote path and rejects.
@@ -23,6 +27,15 @@ artifacts:
     # version still lives in the wheel's METADATA, untouched.
     build: rm -f dist/fabricks-*.whl && uv build --wheel && mv dist/fabricks-*.whl dist/fabricks-0.0.0-py3-none-any.whl
     type: whl
+  fabricks_serverless_tool:
+    # Serverless caches an environment by its wheel path and version, so a re-deployed wheel with the same name
+    # is never reinstalled: this one gets a new version on every deploy (dynamic_version), and its own dist dir so
+    # the pinned wheel's build above (which deletes dist/fabricks-*.whl) can't remove it.
+    build: rm -rf dist-serverless && uv build --wheel --out-dir dist-serverless
+    type: whl
+    files:
+      - source: ./dist-serverless/*.whl
+    dynamic_version: true
 variables:
   spark_version:
     default: 17.3.x-scala2.13
@@ -87,8 +100,50 @@ resources:
             autoscale:
               min_workers: 1
               max_workers: 2
+    # The same suite on serverless (job environments instead of task libraries, no job cluster). It runs against its
+    # own catalog, storage and notebooks folder (tests/spark/databricks/serverless/fabricksconfig.json), so it can run in parallel with fabricks_test_job.
+    fabricks_test_job_serverless:
+      name: fabricks_runtests_serverless
+      tags:
+        tag: fabricks-test
+      parameters:
+        - name: schedule
+          default: test
+        - name: seed
+          default: 'True'
+        - name: armageddon
+          default: 'True'
+        - name: runtests
+          default: 'True'
+        - name: config_dir
+          default: serverless
+      environments:
+        - environment_key: fabricks
+          spec:
+            environment_version: '6'
+            dependencies:
+              - ./dist-serverless/*.whl
+              - pytest
+              - pytest-order
+      tasks:
+        - task_key: cluster
+          notebook_task:
+            notebook_path: fabricks/api/notebooks/cluster.py
+          environment_key: fabricks
+        - task_key: runtests
+          depends_on:
+            - task_key: cluster
+          notebook_task:
+            notebook_path: tests/spark/databricks/runtests.py
+            source: WORKSPACE
+            base_parameters:
+              seed: '{{job.parameters.seed}}'
+              armageddon: '{{job.parameters.armageddon}}'
+              runtests: '{{job.parameters.runtests}}'
+              config_dir: '{{job.parameters.config_dir}}'
+          environment_key: fabricks
 targets:
-  # The only target: 'test', workspace 89... . Single persistent
+  # The only target: 'test'. Single persistent
   # interactive cluster plus the automated job-cluster-based test job,
   # both deployed here -- no separate dev target/workspace.
   test:

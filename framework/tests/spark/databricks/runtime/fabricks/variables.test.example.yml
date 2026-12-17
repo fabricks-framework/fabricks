@@ -1,0 +1,9 @@
+---
+# Values of the workspace for the CLASSIC Databricks test suite (conf.uc.fabricks.yml reads them as $catalog,
+# $secret_scope, $standard and $raw). Copy this file to variables.test.yml (gitignored, deployed by the bundle) and
+# fill in your workspace's values.
+$catalog: <unity-catalog-of-the-classic-suite>
+$secret_scope: <secret-scope-holding-the-storage-access-key>
+$standard: <storage-account>.dfs.core.windows.net
+# the raw landing zone of the bronze jobs (runtime/bronze/_config.test.yml)
+$raw: raw

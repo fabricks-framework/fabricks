@@ -27,11 +27,14 @@ def seed_raw_fixtures() -> None:
     fixtures work as-is.
     """
     from databricks.sdk.runtime import dbutils
+    from safety import assert_safe_to_write
 
     from fabricks.context import PATH_RUNTIME
     from fabricks.core import get_job
 
     job = get_job(step="bronze", topic="feature", item="parser")
+    # the job's data_path comes from the job config, which can differ from the yaml; check it where it is written
+    assert_safe_to_write({"raw path of bronze.feature.parser": job.data_path.string})
     king_fixtures = PATH_RUNTIME.parent().parent().joinpath("fixtures", "iter1", "king")
     job.data_path.rm()
     for f in king_fixtures.walk(convert=True, file_format="jsonl"):
@@ -45,12 +48,14 @@ def seed_raw_delta_fixtures() -> None:
     Real rows land per run via runtime/bronze/bronze/pre_run/notebook.py.
     """
     from pyspark.sql.functions import col, lit
+    from safety import assert_safe_to_write
 
     from fabricks.context import SPARK
     from fabricks.core import get_job
 
     for topic in ("king", "queen"):
         job = get_job(step="bronze", topic=topic, item="scd1")
+        assert_safe_to_write({f"raw path of bronze.{topic}.scd1": job.data_path.string})
         df = SPARK.createDataFrame(registered_delta_rows(topic)).where("1 = 2")
         df = df.withColumn("__source", lit(topic)).withColumn("__timestamp", col("__timestamp").cast("timestamp"))
         df.write.format("delta").mode("overwrite").save(job.data_path.string)

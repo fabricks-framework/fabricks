@@ -30,6 +30,7 @@ def receive(
     skip_if_stale: bool = False,
     run_result: str | None = "ok",
     run_raises: Exception | None = None,
+    get_job_raises: Exception | None = None,
 ) -> None:
     """`incoming` is the Status of each edge this job waits on; `outgoing` seeds a pending child edge."""
     job = status_row(JOB_ID, status="waiting", job="silver.fact_dummy", schedule_id=SCHEDULE_ID)
@@ -52,7 +53,7 @@ def receive(
         return run_result
 
     with (
-        patch("fabricks.core.dags.processor.get_job", return_value=_Job(skip_if_stale)),
+        patch("fabricks.core.dags.processor.get_job", return_value=_Job(skip_if_stale), side_effect=get_job_raises),
         patch("fabricks.core.dags.processor.run", side_effect=_run),
         DagProcessor(schedule_id=SCHEDULE_ID, schedule="daily", step="silver", notebook=False) as processor,
     ):

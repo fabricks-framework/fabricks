@@ -29,6 +29,11 @@ Once installed, import **Fabricks** in your notebooks or scripts:
 import fabricks
 ```
 
+> [!CAUTION]
+> Databricks **serverless** compute is experimental: use it with caution. Fabricks detects serverless (or set
+> `FABRICKS_IS_SERVERLESS=true`), logs a warning, and skips stream jobs and gold notebook jobs. It has not been
+> tested end to end yet. See [Serverless](fabricks/core/jobs/base/README.md#serverless).
+
 ## 🏗️ Project Configuration
 
 ### 🔧 Runtime Configuration

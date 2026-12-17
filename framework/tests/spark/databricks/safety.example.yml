@@ -1,0 +1,14 @@
+---
+# The allow-list of the write guard (safety.py), independent of the runtime variables on purpose: a wrong config must
+# still be caught by a second source. Copy this file to safety.local.yml (gitignored, deployed by the bundle). The
+# guard fails closed: a missing file or a missing key stops the run before anything is seeded or dropped.
+#
+# The only catalogs each runtime may write to (classic and serverless never share one).
+classic_catalog: <unity-catalog-of-the-classic-suite>
+serverless_catalog: <unity-catalog-of-the-serverless-suite>
+# Every storage path of a suite must be below this prefix (with the trailing slash) ...
+storage_prefix: abfss://test@<storage-account>.dfs.core.windows.net/
+# ... the serverless suite below this folder of it, the classic suite below the rest except the folders below.
+serverless_folder: serverless
+excluded_folders:
+  - <folder-of-another-suite>

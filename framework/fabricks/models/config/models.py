@@ -48,12 +48,15 @@ class ConfigOptions(BaseSettings):
     funmode: bool = Field(validation_alias=AliasChoices("FABRICKS_IS_FUNMODE", "funmode"), default=False)
     devmode: bool = Field(validation_alias=AliasChoices("FABRICKS_IS_DEVMODE", "devmode"), default=False)
     testmode: bool = Field(validation_alias=AliasChoices("FABRICKS_IS_TESTMODE", "testmode"), default=False)
+    serverless: bool | None = Field(
+        validation_alias=AliasChoices("FABRICKS_IS_SERVERLESS", "serverless"), default=None
+    )
     loglevel: int = Field(validation_alias=AliasChoices("FABRICKS_LOGLEVEL", "loglevel"), default=20)
     extra_config: Literal["allow", "ignore", "forbid"] = Field(
         validation_alias=AliasChoices("FABRICKS_EXTRA_CONFIG", "extra_config"), default="ignore"
     )
 
-    @field_validator("job_config_from_yaml", "debugmode", "funmode", "devmode", mode="before")
+    @field_validator("job_config_from_yaml", "debugmode", "funmode", "devmode", "serverless", mode="before")
     @classmethod
     def validate_bool(cls, v: object) -> object:
         """

@@ -123,7 +123,13 @@ class DagProcessor(BaseDags):
                     azure_table.upsert(j)
                     LOGGER.info("start", extra=self.extra(j))
 
-                    job = get_job(step=str(self.step), job_id=j.get("JobId"))
+                    # an invalid job config must fail this job only, not the worker
+                    job = None
+                    try:
+                        job = get_job(step=str(self.step), job_id=j.get("JobId"))
+                    except Exception:
+                        # "stale" below, on purpose: a failed job propagates it like every run failure
+                        LOGGER.exception(LogStatus.FAILED, extra=self.extra(j))
 
                     incoming = azure_table.query(f"PartitionKey eq 'dependencies' and JobId eq '{j.get('JobId')}'")
                     # Readiness gate and skip check are the only readers of incoming
@@ -138,7 +144,12 @@ class DagProcessor(BaseDags):
 
                     # Skip only on an explicit "stale": a custom run notebook may exit with anything else ("exit (0)"),
                     # and an unknown status must not make the job skip itself.
-                    if job.skip_if_stale and incoming and all(edge.get("Status") == "stale" for edge in incoming):
+                    if (
+                        job is not None
+                        and job.skip_if_stale
+                        and incoming
+                        and all(edge.get("Status") == "stale" for edge in incoming)
+                    ):
                         # same pair run() logs for a stale job: DagTerminator only counts
                         # a job as not failed if it sees DONE, last_schedule.stale reads STALE
                         LOGGER.info(LogStatus.DONE, extra=self.extra(j))
@@ -150,7 +161,10 @@ class DagProcessor(BaseDags):
 
                     status: RunStatus = "stale"
                     try:
-                        if self.notebook:
+                        if job is None:
+                            pass  # not built, FAILED is logged above
+
+                        elif self.notebook:
                             from databricks.sdk.runtime import dbutils
 
                             path: str = PATH_NOTEBOOKS.joinpath("run").get_notebook_path()

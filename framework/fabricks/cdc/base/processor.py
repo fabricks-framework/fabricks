@@ -4,13 +4,14 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader
 from pyspark.sql import DataFrame
+from pyspark.sql.functions import lit
 
 from fabricks.cdc.base._types import AllowedSources
 from fabricks.cdc.base.generator import Generator
-from fabricks.context.config import IS_DEBUGMODE
+from fabricks.context.config import IS_DEBUGMODE, is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.metastore.table import Table
-from fabricks.metastore.view import create_or_replace_global_temp_view
+from fabricks.metastore.view import create_or_replace_global_temp_view, drop_temp_view
 from fabricks.utils._types import DataFrameLike
 from fabricks.utils.sqlglot import fix as fix_sql
 
@@ -27,19 +28,35 @@ def _get_overwrite(inputs: list[str], *, truncate_as_reload: bool, **add: Any) -
     return overwrite
 
 
+def _probe_timestamp_col(context: dict) -> str:
+    if context["cdc"] != "scd2":
+        return "__timestamp"
+    if context.get("historize_daily"):
+        # a delete leaves no version starting that day, only the one it closed the day before
+        open_end = "cast('9999-12-31' as date)"
+        return f"greatest(__valid_from, if(__valid_to < {open_end}, date_add(__valid_to, 1), __valid_from))"
+    return "__valid_from"
+
+
 def _get_parents(
-    slice: str | None, rectify: bool | None, deduplicate_key: bool | None, deduplicate_hash: bool | None
+    slice: str | None,
+    rectify: bool | None,
+    deduplicate_key: bool | None,
+    deduplicate_hash: bool | None,
+    historize_daily: bool | None = None,
 ) -> dict:
     """Name the CTE each stage reads from, given which stages are enabled."""
     base = "__sliced" if slice else "__base"
     after_key = "__deduplicated_key" if deduplicate_key else base
     after_rectify = "__rectified" if rectify else after_key
+    after_daily = "__daily" if historize_daily else after_rectify
     return {
         "parent_slice": "__base" if slice else None,
         "parent_rectify": after_key if rectify else None,
         "parent_deduplicate_key": base if deduplicate_key else None,
-        "parent_deduplicate_hash": after_rectify if deduplicate_hash else None,
-        "parent_cdc": "__deduplicated_hash" if deduplicate_hash else after_rectify,
+        "parent_daily": after_rectify if historize_daily else None,
+        "parent_deduplicate_hash": after_daily if deduplicate_hash else None,
+        "parent_cdc": "__deduplicated_hash" if deduplicate_hash else after_daily,
         "parent_final": "__final",
     }
 
@@ -158,8 +175,7 @@ class Processor(Generator):
             deduplicate_key,
             deduplicate_hash,
             default=bool(self.slowly_changing_dimension),
-            # several snapshots of a day collapse onto one __timestamp, so key dedup must pick the latest
-            ordered=bool(order_duplicate_by or historize_daily),
+            ordered=bool(order_duplicate_by),
         )
 
         # always rectify if not set
@@ -256,7 +272,7 @@ class Processor(Generator):
             soft_delete=soft_delete,
             advanced_ctes=advanced_ctes,
         )
-        parents = _get_parents(slice, rectify, deduplicate_key, deduplicate_hash)
+        parents = _get_parents(slice, rectify, deduplicate_key, deduplicate_hash, historize_daily)
 
         return {
             "debugmode": IS_DEBUGMODE,
@@ -427,7 +443,7 @@ class Processor(Generator):
             has_source=context["has_source"],
             src_ref=self._probe_source_ref(context),
             tgt=context["tgt"],
-            timestamp_col="__valid_from" if context["cdc"] == "scd2" else "__timestamp",
+            timestamp_col=_probe_timestamp_col(context),
             historize_daily=context.get("historize_daily"),
         )
 
@@ -461,9 +477,11 @@ class Processor(Generator):
         sql = fix_sql(environment.get_template("ctes/current.sql.jinja").render(**context))
         # not `uncache table if exists`: a missing global temp view falls through to the default catalog, which
         # fails when that is a disabled hive_metastore; dropping the view also uncaches it
-        self.spark.catalog.dropGlobalTempView(short_name)
+        drop_temp_view(self.spark, short_name)
         view = create_or_replace_global_temp_view(short_name, self.spark.sql(sql), job=self)
-        self.spark.sql(f"cache lazy table {view}")
+        # serverless has no SQL cache: the temp view stays uncached there
+        if not is_serverless():
+            self.spark.sql(f"cache lazy table {view}")
         return view
 
     def get_query(self, src: AllowedSources, fix: bool | None = True, **kwargs: Any) -> str:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
@@ -501,12 +519,8 @@ class Processor(Generator):
         df = self.get_data(src, **kwargs)
         df = self.reorder_dataframe(df)
 
-        name = f"{self.qualified_name}__append"
-        create_or_replace_global_temp_view(name, df, uuid=kwargs.get("uuid", False), job=self)
-        append = f"insert into table {self.table} by name select * from global_temp.{name}"
-
-        DEFAULT_LOGGER.debug("exec append", extra={"label": self, "sql": append})
-        self.spark.sql(append)
+        DEFAULT_LOGGER.debug("exec append", extra={"label": self})
+        df.writeTo(self.table.qualified_name).option("mergeSchema", "true").append()
 
     def overwrite(self, src: AllowedSources, dynamic: bool | None = False, **kwargs: Any) -> None:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
         if not self.table.registered:
@@ -518,12 +532,9 @@ class Processor(Generator):
         if not dynamic and kwargs.get("update_where"):
             dynamic = True
 
+        DEFAULT_LOGGER.debug("exec overwrite", extra={"label": self, "dynamic": dynamic})
+        writer = df.writeTo(self.table.qualified_name).option("mergeSchema", "true")
         if dynamic:
-            self.spark.sql("set spark.sql.sources.partitionOverwriteMode = dynamic")
-
-        name = f"{self.qualified_name}__overwrite"
-        create_or_replace_global_temp_view(name, df, uuid=kwargs.get("uuid", False), job=self)
-        overwrite = f"insert overwrite table {self.table} by name select * from global_temp.{name}"
-
-        DEFAULT_LOGGER.debug("excec overwrite", extra={"label": self, "sql": overwrite})
-        self.spark.sql(overwrite)
+            writer.overwritePartitions()
+        else:
+            writer.overwrite(lit(True))

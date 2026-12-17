@@ -52,6 +52,10 @@ EXPECTED_ALL = {
     "fabricks.api.exceptions": [
         "CheckError",
         "CheckWarning",
+        "FabricksError",
+        "JobConfigError",
+        "MaintenanceError",
+        "NotAvailableOnServerlessWarning",
         "PostRunCheckException",
         "PostRunCheckWarning",
         "PreRunCheckException",

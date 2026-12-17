@@ -12,12 +12,13 @@
   t.{{ k }} <=> s.{{ k }} and
     {% endfor %}
 {% endif %}
-{% if has_historize_daily %}
+{% if has_historize_daily and soft_delete %}
   and if(
-    s.__merge_condition in ('rewind', 'reopen'),
-    t.__valid_from == s.__valid_from,
-    t.__valid_from < s.__daily_day
-    and (t.__is_current or t.__valid_to == s.__daily_day - interval 1 second)
+    s.__merge_condition in ('flag_deleted', 'unflag_deleted'),
+    -- the version the current one closed, deleted the same day
+    not t.__is_current and t.__valid_to == date_sub(s.__valid_from, 1)
+    and (s.__merge_condition == 'flag_deleted' or t.__is_deleted),
+    t.__is_current
   )
 {% else %}
   and t.__is_current
@@ -26,24 +27,54 @@
   and t.__source == s.__source
 {% endif %}
 {% if has_historize_daily %}
+  -- the day starts the current version again: its data changes in place, or it is removed
   when matched
-  and __merge_condition == 'rewind' then
+  and __merge_condition == 'delete_in_place' then
   delete
   when matched
-  and __merge_condition == 'reopen' then
+  and __merge_condition == 'update_in_place' then
   update
   set
-    __valid_to = cast('9999-12-31' as timestamp),
-    __is_current = True,
+{% for f in fields %}
+    {{ f }} = s.{{ f }},
+{% endfor %}
+    __valid_to = s.__valid_to,
+    __is_current = s.__is_current,
+{% if has_hash %}
+    __hash = s.__hash,
+{% endif %}
 {% if soft_delete %}
-    __is_deleted = False,
+    __is_deleted = s.__is_deleted,
+{% endif %}
+{% if has_metadata %}
+    __metadata.updated = cast(current_timestamp() as timestamp),
+{% endif %}
+{% if has_last_updated %}
+    __last_updated = s.__last_updated,
+{% endif %}
+{% if soft_delete %}
+  when matched
+  and __merge_condition in ('flag_deleted', 'unflag_deleted') then
+  update
+  set
+    __is_deleted = (s.__merge_condition == 'flag_deleted'),
+{% if has_metadata %}
+    __metadata.updated = cast(current_timestamp() as timestamp),
+{% endif %}
+{% if has_last_updated %}
+    __last_updated = s.__last_updated,
+{% endif %}
 {% endif %}
 {% endif %}
   when matched
   and __merge_condition == 'update' then
   update
   set
+{% if has_historize_daily %}
+    __valid_to = date_sub(s.__valid_from, 1),
+{% else %}
     __valid_to = s.__valid_from - interval 1 seconds,
+{% endif %}
     __is_current = False,
 {% if soft_delete %}
     __is_deleted = False,
@@ -58,7 +89,11 @@
   and __merge_condition == 'delete' then
   update
   set
+{% if has_historize_daily %}
+    __valid_to = date_sub(s.__valid_from, 1),
+{% else %}
     __valid_to = s.__valid_from - interval 1 seconds,
+{% endif %}
     __is_current = False,
 {% if soft_delete %}
     __is_deleted = True,

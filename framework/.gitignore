@@ -6,6 +6,7 @@ __pycache__/
 # Distribution / packaging
 build/
 dist/
+dist-serverless/
 *.egg-info/
 
 # Unit test / coverage reports
@@ -53,3 +54,8 @@ tests/spark/apache/.expected-cache/
 
 # Test run logs written by scripts/run_logged.sh (opt out with FABRICKS_TEST_LOG=off)
 .logs/
+
+# Databricks test tier: the values of the workspace under test live in these (copy the matching *.example file)
+tests/spark/databricks/runtime/fabricks/variables.test.yml
+tests/spark/databricks/runtime/fabricks/variables.serverless.yml
+tests/spark/databricks/safety.local.yml

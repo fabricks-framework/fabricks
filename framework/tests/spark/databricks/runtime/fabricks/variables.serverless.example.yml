@@ -1,0 +1,11 @@
+---
+# Values of the workspace for the SERVERLESS Databricks test suite (conf.serverless.fabricks.yml). Copy this file to
+# variables.serverless.yml (gitignored, deployed by the bundle) and fill in your workspace's values. It needs its own
+# catalog and its own storage folder, so it can run in parallel with the classic suite.
+$catalog: <unity-catalog-of-the-serverless-suite>
+$secret_scope: <secret-scope-holding-the-storage-access-key>
+$standard: <storage-account>.dfs.core.windows.net
+# serverless has no cluster env vars: the name of the secret holding the encryption key
+$encryption_key: <encryption-key-secret-name>
+# the raw landing zone of the bronze jobs, separate from the classic suite's
+$raw: serverless/raw

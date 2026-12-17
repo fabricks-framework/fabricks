@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from jinja2 import Environment, PackageLoader
@@ -13,6 +14,8 @@ from fabricks.metastore.view import create_or_replace_global_temp_view
 from fabricks.utils._types import DataFrameLike
 from fabricks.utils.helpers import backticks
 from fabricks.utils.sqlglot import fix as fix_sql
+
+_MERGE_INTO = re.compile(r"\A\s*merge\s+into\b", re.IGNORECASE)
 
 
 class Merger(Processor):
@@ -37,8 +40,8 @@ class Merger(Processor):
         if isinstance(keys, str):
             keys = [keys]
 
-        has_historize_daily = "__daily_day" in columns
-        columns = [c for c in columns if c not in ["__merge_condition", "__merge_key", "__daily_day"]]
+        has_historize_daily = bool(kwargs.get("historize_daily"))
+        columns = [c for c in columns if c not in ["__merge_condition", "__merge_key"]]
         fields = [c for c in columns if not c.startswith("__")]
         where = kwargs.get("update_where") if self.table.rows > 0 else None
         soft_delete = "__is_deleted" in columns
@@ -102,6 +105,10 @@ class Merger(Processor):
             except Exception as e:
                 DEFAULT_LOGGER.exception("fail to clean sql query", extra={"label": self, "sql": sql})
                 raise e
+
+        # added after fix_sql because sqlglot cannot parse it; explicit so serverless needs no autoMerge
+        sql, n = _MERGE_INTO.subn("merge with schema evolution into", sql, count=1)
+        assert n == 1, "merge query must start with merge into"
 
         return sql
 

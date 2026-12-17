@@ -801,7 +801,7 @@
                         }
                     ],
                     "default": null,
-                    "description": "scd2 only: keep one version per key and day, the day's latest snapshot. An incremental run replaces the last loaded day in the same merge, so the source must still hold that whole day.",
+                    "description": "scd2 only: keep one version per key and day, the key's last operation of the day, with DATE validity and an inclusive __valid_to. An incremental run delivers the latest loaded day again: a version starting that day changes in place.",
                     "title": "Historize Daily"
                 },
                 "persist_last_timestamp": {

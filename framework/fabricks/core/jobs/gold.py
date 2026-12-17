@@ -9,10 +9,11 @@ from pyspark.sql.functions import expr
 from pyspark.sql.types import Row
 
 from fabricks.cdc.nocdc import NoCDC
-from fabricks.cdc.scd0 import SCD0
+from fabricks.context import is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
-from fabricks.core.jobs.base.exception import SkipRunCheckWarning, UnchangedWarning
+from fabricks.core.jobs.base.exception import NotAvailableOnServerlessWarning, SkipRunCheckWarning, UnchangedWarning
 from fabricks.core.jobs.base.job import BaseJob
+from fabricks.core.jobs.base.option_rules import resolve_historize_daily
 from fabricks.core.udfs import UDF_PREFIX, is_registered, register_udf
 from fabricks.metastore.view import create_or_replace_global_temp_view
 from fabricks.models import JobDependency, JobGoldOptions, RegisterOptions, StepGoldConf, StepGoldOptions
@@ -146,6 +147,7 @@ class Gold(BaseJob):
             global_temp_view = self._invoker.invoke_job(position="run", path=path, schema_only=schema_only, **kwargs)
             assert global_temp_view is not None, "global_temp_view not found"
 
+            # the child notebook's global temp view; serverless never gets here (see check_serverless)
             df = self.spark.sql(f"select * from global_temp.{global_temp_view}")
 
         elif self.options.table:
@@ -224,8 +226,8 @@ class Gold(BaseJob):
         return get_tables(self.get_sql(), allowed_databases=steps)
 
     def _notebook_path(self) -> GitPath:
+        # option_rules: at most one run invoker when notebook is true
         invokers = self._resolver.invoker_options.run or [] if self._resolver.invoker_options else []
-        assert len(invokers) <= 1, "at most one invoker allowed when notebook is true"
 
         path = None
         if invokers:
@@ -367,14 +369,15 @@ class Gold(BaseJob):
         if self._resolver.mode == "memory":
             context["mode"] = "complete"
 
-        # correct __valid_from
+        # correct __valid_from; off for historize_daily (an explicit true there is rejected by option_rules)
         if self._resolver.change_data_capture == "scd2":
             context["correct_valid_from"] = (
-                self.options.correct_valid_from if self.options.correct_valid_from is not None else True
+                self.options.correct_valid_from
+                if self.options.correct_valid_from is not None
+                else not self.historize_daily
             )
 
         if self.historize_daily:
-            assert self._resolver.change_data_capture == "scd2", "historize_daily only allowed in scd2"
             assert "__key" in df.columns, "historize_daily requires a __key column"
             context["historize_daily"] = True
 
@@ -434,11 +437,11 @@ class Gold(BaseJob):
             self.cdc.update(sql, **context)
 
         elif self._resolver.mode == "append":
-            assert isinstance(self.cdc, NoCDC), f"{self._resolver.change_data_capture} append not allowed"
+            # option_rules: append is only valid with nocdc
             self.cdc.append(sql, **context)
 
         elif self._resolver.mode == "complete":
-            assert not isinstance(self.cdc, SCD0), "SCD0 complete not allowed"
+            # option_rules: complete is not valid with scd0
             self.cdc.complete(sql, **context)
 
         else:
@@ -529,20 +532,20 @@ class Gold(BaseJob):
 
         self._generator.drop()
 
+    def check_serverless(self) -> None:
+        super().check_serverless()
+        if is_serverless() and self.options.notebook:
+            raise NotAvailableOnServerlessWarning(f"{self}: gold notebook jobs are not available on serverless")
+
     @property
     def historize_daily(self) -> bool:
-        if self.options.historize_daily is not None:
-            return self.options.historize_daily
-        # the step default only targets scd2 jobs, so it never trips the scd2 assert on the step's other jobs
-        return self._resolver.change_data_capture == "scd2" and bool(self.step_conf.options.historize_daily)
+        return resolve_historize_daily(
+            self.options.historize_daily, self._resolver.change_data_capture, self.step_conf.options.historize_daily
+        )
 
     @property
     def cdc_last_timestamp(self) -> NoCDC:
-        assert self._resolver.mode == "update", "persist_last_timestamp only allowed in update"
-        assert self._resolver.change_data_capture in ["scd1", "scd2"], (
-            "persist_last_timestamp only allowed in scd1 or scd2"
-        )
-
+        # option_rules: persist_last_timestamp needs mode update with scd1 or scd2
         return NoCDC(self.step, self.topic, f"{self.item}__last_timestamp")
 
     def _persist_timestamp(
@@ -598,11 +601,7 @@ class Gold(BaseJob):
 
             columns = self._resolver.updater_options.columns
 
-            assert self._resolver.mode == "update", f"{self._resolver.mode} not allowed for update post run"
-            assert self._resolver.change_data_capture == "scd1", (
-                f"{self._resolver.change_data_capture} not allowed for update post run"
-            )
-
+            # option_rules: updater_options.columns needs mode update with scd1
             assert "__key" in self.table.columns, "__key required for update post run"
             assert "__hash" in self.table.columns, "__hash required for update post run"
 

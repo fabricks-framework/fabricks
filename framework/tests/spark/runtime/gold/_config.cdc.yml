@@ -97,3 +97,50 @@
       change_data_capture: scd2
       correct_valid_from: false
       historize_daily: true
+# no correct_valid_from: historize_daily turns the gold default off
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_defaults
+    options:
+      mode: update
+      change_data_capture: scd2
+      historize_daily: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_hard
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+      hard_delete: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_reload
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+      rectify_as_upserts: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_source
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true
+- job:
+    step: gold
+    topic: cdc
+    item: historize_daily_snapshot
+    options:
+      mode: update
+      change_data_capture: scd2
+      correct_valid_from: false
+      historize_daily: true

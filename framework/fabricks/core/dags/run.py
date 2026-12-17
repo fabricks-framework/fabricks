@@ -7,9 +7,17 @@ from pyspark.errors.exceptions.base import IllegalArgumentException
 from fabricks.core.dags.log import LOGGER, TABLE_LOG_HANDLER
 from fabricks.core.jobs import Bronze, Gold, Silver, get_job
 from fabricks.core.jobs.base.exception import CheckError, SkipWarning, UnchangedWarning
+from fabricks.core.jobs.get_job_conf import get_job_name
 from fabricks.utils.log import LogStatus
 
 RunStatus = Literal["ok", "stale"]
+
+
+def _failed_job_name(step: str, job_id: str | None, topic: str | None, item: str | None) -> str:
+    # the canonical <step>.<topic>_<item>, which the log handler hashes into the job id logs_pivot joins on
+    if job_id:
+        return get_job_name(step, job_id) or f"{step}.{job_id}"
+    return f"{step}.{topic}_{item}"
 
 
 @overload
@@ -71,13 +79,23 @@ def run(
     data: dict | None = None,
     **kwargs: Any,
 ) -> RunStatus:
+    job_error: Exception | None = None
+    failed_job_name = ""
     if job is None:
-        if step is not None and job_id is not None:
-            job = get_job(step=step, job_id=job_id)
-        elif step is not None and topic is not None and item is not None:
-            job = get_job(step=step, topic=topic, item=item)
-        else:
+        if step is None or not (job_id or (topic and item)):
             raise ValueError("either job or step+job_id or step+topic+item must be provided")
+
+        try:
+            if job_id:
+                job = get_job(step=step, job_id=job_id)
+            else:
+                assert topic
+                assert item
+                job = get_job(step=step, topic=topic, item=item)
+        except Exception as e:
+            # logged as FAILED below, like any failure of the job's run, so the terminator sees it
+            job_error = e
+            failed_job_name = _failed_job_name(step, job_id, topic, item)
 
     if schedule_id is None:
         from databricks.sdk.runtime import dbutils
@@ -104,7 +122,7 @@ def run(
         except:  # noqa: E722
             notebook_id = None
 
-    assert job is not None
+    assert job is not None or job_error is not None
     assert schedule_id is not None
     assert schedule is not None
 
@@ -113,7 +131,7 @@ def run(
         "schedule_id": schedule_id,
         "schedule": schedule,
         "step": step,
-        "job": str(job),
+        "job": str(job) if job is not None else failed_job_name,
         "target": "buffer",
     }
     if data is not None:
@@ -128,6 +146,12 @@ def run(
     LOGGER.info(LogStatus.RUNNING, extra=extra)
 
     try:
+        # inside the try so it is logged FAILED and flushed like any failure of the job's run
+        if job_error is not None:
+            raise job_error
+
+        assert job is not None
+
         if pre_run_callable is not None:
             LOGGER.debug("invoke pre-run callable", extra=extra)
             pre_run_callable(**kwargs)

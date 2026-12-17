@@ -46,6 +46,22 @@ Databricks execution engine belongs in the Databricks tier.
 The Databricks suite uses `tests/spark/databricks/runtime/` as its fixture
 runtime. `runtests.py` seeds data, resets the runtime, and runs the suite.
 Deploy the bundle before running it; local runs cannot validate this tier.
+`just test-databricks-serverless` runs the same suite on serverless (`fabricks_runtests_serverless`; its own
+`tests/spark/databricks/serverless/fabricksconfig.json` selects `conf.serverless.fabricks.yml` and a separate notebooks
+folder). It uses its own catalog and storage folder and never shares them with the classic job, so the two can run in
+parallel; serverless also needs access to that storage.
+
+The values of the workspace under test are not committed. Copy each `*.example.yml` below to the same name without
+`.example` and fill in your workspace's values (the copies are gitignored and the bundle deploys them, see `sync.include`
+in `databricks.yml`):
+
+- `tests/spark/databricks/runtime/fabricks/variables.test.yml` and `variables.serverless.yml`: the catalog, secret scope,
+  storage account and raw folder the two runtime confs read as `$variables`.
+- `tests/spark/databricks/safety.local.yml`: the allow-list of the write guard (`safety.py`), a second source on purpose.
+  The guard fails closed: without it nothing is seeded or dropped.
+- `framework/databricks.targets.yml` (from `databricks.targets.yml.sample`): the workspace host, the run-as identity and
+  the secret references for the cluster environment.
+- `framework/.env` (from `.env.example`): local settings; `just` loads it.
 
 For a new behavior, add the smallest regression test that would fail if the
 behavior regressed. Do not add a Databricks test when a unit or Apache test can

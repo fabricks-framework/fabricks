@@ -9,12 +9,12 @@ from typing_extensions import deprecated
 
 from fabricks.cdc import SCD1, SCD2, NoCDC
 from fabricks.cdc.scd0 import SCD0
-from fabricks.context import IS_COMPUTE_STATISTICS_ON_FIRST_WRITE, IS_TYPE_WIDENING, STEPS
+from fabricks.context import IS_COMPUTE_STATISTICS_ON_FIRST_WRITE, IS_TYPE_WIDENING, STEPS, is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.jobs.base.checker import JobChecker
 from fabricks.core.jobs.base.exception import (
-    CheckError,
-    InvokeException,
+    MaintenanceError,
+    NotAvailableOnServerlessWarning,
     PostRunCheckWarning,
     PreRunCheckWarning,
     SchemaDriftError,
@@ -109,6 +109,10 @@ class BaseJob(ABC):
     @property
     def is_table(self) -> bool:
         return self._resolver.mode in self._table_modes
+
+    def check_serverless(self) -> None:
+        if is_serverless() and self.is_stream:
+            raise NotAvailableOnServerlessWarning(f"{self}: stream jobs are not available on serverless")
 
     @property
     def is_view(self) -> bool:
@@ -359,7 +363,7 @@ class BaseJob(ABC):
 
         DEFAULT_LOGGER.debug("end (for each run)", extra={"label": self})
 
-    def run(  # noqa: PLR0912 - predates the limit
+    def run(
         self,
         retry: bool | None = True,
         schedule: str | None = None,
@@ -386,6 +390,8 @@ class BaseJob(ABC):
             compute_statistics (bool, optional): Compute table statistics after the run (always done on the
                 first write). Defaults to the job option, else False.
         """
+        self.check_serverless()
+
         last_version = None
         last_batch = None
         version_before_run = None
@@ -453,38 +459,29 @@ class BaseJob(ABC):
                 compute_statistics = True
 
             if vacuum or optimize or compute_statistics:
-                self.maintain(compute_statistics=compute_statistics, optimize=optimize, vacuum=vacuum)
+                try:
+                    self.maintain(compute_statistics=compute_statistics, optimize=optimize, vacuum=vacuum)
+                except Exception as e:
+                    raise MaintenanceError(f"fail to maintain: {e}") from e
 
             if version_before_run is not None:
                 self._checker.post_run_unchanged(version_before_run)
 
             DEFAULT_LOGGER.info("end (run)", extra={"label": self})
 
-        except InvokeException as e:
-            DEFAULT_LOGGER.exception("fail to run invoker", extra={"label": self})
-            raise e
+        except Exception as e:
+            # a plain AssertionError is a failed check of the job itself, never a transient failure
+            if self.is_stream and retry and getattr(e, "should_retry", not isinstance(e, AssertionError)):
+                DEFAULT_LOGGER.warning("retry to run", extra={"label": self})
+                self.run(retry=False, schedule_id=schedule_id, schedule=schedule)
+                return
 
-        except CheckError as e:
-            if e.is_stale:
+            if getattr(e, "is_stale", False):
                 DEFAULT_LOGGER.debug(f"stale: {e}", extra={"label": self})
             else:
-                DEFAULT_LOGGER.exception("fail to pass check", extra={"label": self})
+                DEFAULT_LOGGER.exception(getattr(e, "log_message", "fail to run"), extra={"label": self})
 
-            if e.should_restore:
+            if getattr(e, "should_restore", True):
                 self.restore(last_version, last_batch)
 
             raise e
-
-        except AssertionError as e:
-            DEFAULT_LOGGER.exception("fail to run", extra={"label": self})
-            self.restore(last_version, last_batch)
-            raise e
-
-        except Exception as e:
-            if not self.is_stream or not retry:
-                DEFAULT_LOGGER.exception("fail to run", extra={"label": self})
-                self.restore(last_version, last_batch)
-                raise e
-
-            DEFAULT_LOGGER.warning("retry to run", extra={"label": self})
-            self.run(retry=False, schedule_id=schedule_id, schedule=schedule)

@@ -8,6 +8,12 @@ from unittest.mock import MagicMock
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.types import Row
 
+from fabricks.core.jobs.base.checker import JobChecker
+from fabricks.core.jobs.base.invoker import JobInvoker
+from fabricks.core.jobs.gold import Gold
+from fabricks.core.jobs.silver import Silver
+from fabricks.models import StepGoldConf, StepGoldOptions, StepPathOptions, StepSilverConf, StepSilverOptions
+
 
 @dataclass
 class _FakeDF:
@@ -60,3 +66,36 @@ def probe_spark(
 
 def sql_statements(spark: MagicMock) -> list[str]:
     return [c.args[0] for c in spark.sql.call_args_list]
+
+
+def silver_job(mode: str, **options: bool):
+    conf = {
+        "step": "silver",
+        "topic": "fact",
+        "item": "dummy",
+        "options": {"mode": mode, "change_data_capture": "nocdc", **options},
+    }
+    job = Silver(step="silver", topic="fact", item="dummy", conf=conf)
+    job.base_step_conf = StepSilverConf(
+        name="silver",
+        path_options=StepPathOptions(runtime="silver", storage="silver"),
+        options=StepSilverOptions(order=1, parent="bronze"),
+    )
+    return job
+
+
+def gold_job(mode: str, **options: bool):
+    conf = {"step": "gold", "topic": "fact", "item": "dummy", "options": {"mode": mode, **options}}
+    job = Gold(step="gold", topic="fact", item="dummy", conf=conf)
+    job.base_step_conf = StepGoldConf(
+        name="gold", path_options=StepPathOptions(runtime="gold", storage="gold"), options=StepGoldOptions(order=1)
+    )
+    return job
+
+
+def stub_run(job, monkeypatch):
+    """Disable everything around for_each_run so only maintenance is exercised."""
+    monkeypatch.setattr(job, "_checker", MagicMock(spec=JobChecker))
+    monkeypatch.setattr(job, "_invoker", MagicMock(spec=JobInvoker))
+    monkeypatch.setattr(job, "restore", MagicMock(spec=job.restore))
+    monkeypatch.setattr(job, "for_each_run", MagicMock())

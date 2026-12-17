@@ -127,8 +127,8 @@ class JobGenerator:
     def maintain(
         self, vacuum: bool | None = True, optimize: bool | None = True, compute_statistics: bool | None = True
     ) -> None:
-        if self.job._resolver.mode == "memory":
-            DEFAULT_LOGGER.debug("could not maintain (memory)", extra={"label": self.job})
+        if self.job.is_view:
+            DEFAULT_LOGGER.debug(f"could not maintain ({self.job._resolver.mode})", extra={"label": self.job})
 
         else:
             if vacuum:

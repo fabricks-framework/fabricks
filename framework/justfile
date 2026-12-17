@@ -87,5 +87,9 @@ deploy:
 test-databricks: deploy
     scripts/run_logged.sh databricks databricks bundle run fabricks_test_job -t test
 
+# Deploy the bundle and run the Databricks test suite on serverless (own catalog and storage, so it can run in parallel with test-databricks)
+test-databricks-serverless: deploy
+    scripts/run_logged.sh databricks-serverless databricks bundle run fabricks_test_job_serverless -t test
+
 # Run every test tier: plain, config, apache, then databricks (deploy + run against the 'test' workspace)
 test-all: test-unit test-apache test-databricks
