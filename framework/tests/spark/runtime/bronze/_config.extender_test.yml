@@ -11,5 +11,7 @@
     options:
       mode: append
       uri: dummy://not-used
+      # never parsed here, but a bronze job needs a parser; the built-in json is the simplest
+      parser: json
     extender_options:
       - extender: dummy

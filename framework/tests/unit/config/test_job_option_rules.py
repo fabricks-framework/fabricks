@@ -71,7 +71,7 @@ def test_historize_daily_from_the_step_default_is_caught_on_an_scd2_job(monkeypa
 def test_a_step_default_is_not_a_violation_on_a_job_that_is_not_scd2(monkeypatch):
     _step_default(monkeypatch, True)
 
-    check_job_conf("gold", build_job_conf("gold", _row(change_data_capture="scd1", correct_valid_from=True)))
+    check_job_conf("gold", build_job_conf("gold", _row(change_data_capture="scd1")))
     check_job_conf("gold", build_job_conf("gold", _row(change_data_capture="nocdc")))
 
 
@@ -88,10 +88,15 @@ def test_historize_daily_on_a_job_that_is_not_scd2_is_a_job_config_error_not_an_
 
 
 def test_every_violation_is_reported_together():
-    message = _violations(change_data_capture="scd1", historize_daily=True, correct_valid_from=True)
+    message = _violations(change_data_capture="scd1", historize_daily=True, delete_missing=True, hard_delete=False)
 
-    assert message.count("cannot be combined") == 2
-    assert "change_data_capture: scd1" in message
+    assert message.count("cannot be combined") == 1
+    assert "historize_daily cannot be combined with change_data_capture: scd1" in message
+
+    message = _violations(mode="append", change_data_capture="scd1", historize_daily=True, correct_valid_from=True)
+
+    assert message.count("cannot be combined") == 4
+    assert "mode: append cannot be combined with change_data_capture: scd1" in message
     assert "correct_valid_from: true" in message
 
 

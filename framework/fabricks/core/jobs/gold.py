@@ -9,7 +9,6 @@ from pyspark.sql.functions import expr
 from pyspark.sql.types import Row
 
 from fabricks.cdc.nocdc import NoCDC
-from fabricks.cdc.scd0 import SCD0
 from fabricks.context import is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.jobs.base.exception import NotAvailableOnServerlessWarning, SkipRunCheckWarning, UnchangedWarning
@@ -227,8 +226,8 @@ class Gold(BaseJob):
         return get_tables(self.get_sql(), allowed_databases=steps)
 
     def _notebook_path(self) -> GitPath:
+        # option_rules: at most one run invoker when notebook is true
         invokers = self._resolver.invoker_options.run or [] if self._resolver.invoker_options else []
-        assert len(invokers) <= 1, "at most one invoker allowed when notebook is true"
 
         path = None
         if invokers:
@@ -438,11 +437,11 @@ class Gold(BaseJob):
             self.cdc.update(sql, **context)
 
         elif self._resolver.mode == "append":
-            assert isinstance(self.cdc, NoCDC), f"{self._resolver.change_data_capture} append not allowed"
+            # option_rules: append is only valid with nocdc
             self.cdc.append(sql, **context)
 
         elif self._resolver.mode == "complete":
-            assert not isinstance(self.cdc, SCD0), "SCD0 complete not allowed"
+            # option_rules: complete is not valid with scd0
             self.cdc.complete(sql, **context)
 
         else:
@@ -546,11 +545,7 @@ class Gold(BaseJob):
 
     @property
     def cdc_last_timestamp(self) -> NoCDC:
-        assert self._resolver.mode == "update", "persist_last_timestamp only allowed in update"
-        assert self._resolver.change_data_capture in ["scd1", "scd2"], (
-            "persist_last_timestamp only allowed in scd1 or scd2"
-        )
-
+        # option_rules: persist_last_timestamp needs mode update with scd1 or scd2
         return NoCDC(self.step, self.topic, f"{self.item}__last_timestamp")
 
     def _persist_timestamp(
@@ -606,11 +601,7 @@ class Gold(BaseJob):
 
             columns = self._resolver.updater_options.columns
 
-            assert self._resolver.mode == "update", f"{self._resolver.mode} not allowed for update post run"
-            assert self._resolver.change_data_capture == "scd1", (
-                f"{self._resolver.change_data_capture} not allowed for update post run"
-            )
-
+            # option_rules: updater_options.columns needs mode update with scd1
             assert "__key" in self.table.columns, "__key required for update post run"
             assert "__hash" in self.table.columns, "__hash required for update post run"
 

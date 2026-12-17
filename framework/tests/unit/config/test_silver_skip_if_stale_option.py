@@ -50,7 +50,12 @@ def test_bronze_and_gold_never_skip_regardless_of_dependency_status():
         step="bronze",
         topic="fact",
         item="dummy",
-        conf={"step": "bronze", "topic": "fact", "item": "dummy", "options": {"mode": "append", "uri": "dummy"}},
+        conf={
+            "step": "bronze",
+            "topic": "fact",
+            "item": "dummy",
+            "options": {"mode": "append", "uri": "dummy", "parser": "json"},
+        },
     )
     gold = Gold(
         step="gold",
@@ -68,7 +73,7 @@ def test_skip_if_stale_is_opt_in_for_every_layer(layer):
     from fabricks.core.jobs.gold import Gold
 
     cls, opts = {
-        "bronze": (Bronze, {"mode": "append", "uri": "dummy"}),
+        "bronze": (Bronze, {"mode": "append", "uri": "dummy", "parser": "json"}),
         "gold": (Gold, {"mode": "complete"}),
     }[layer]
 
