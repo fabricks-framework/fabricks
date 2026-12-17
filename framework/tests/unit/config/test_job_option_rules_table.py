@@ -114,11 +114,12 @@ def test_hard_delete_stays_valid_on_scd1_and_scd2():
 
 
 def test_a_silver_job_with_the_default_stream_and_mode_latest_is_valid():
-    # silver defaults to stream: true and the 12+ production jobs in mode latest run fine; stream is not a rule
-    row = {"topic": "fact", "item": "dummy", "options": {"mode": "latest", "change_data_capture": "nocdc"}}
+    # silver defaults to stream: true, and mode latest with it works, so stream is not a rule
+    options: dict[str, object] = {"mode": "latest", "change_data_capture": "nocdc"}
+    row = {"topic": "fact", "item": "dummy", "options": options}
 
     check_job_conf("silver", build_job_conf("silver", row))
-    row["options"]["stream"] = True
+    options["stream"] = True
     check_job_conf("silver", build_job_conf("silver", row))
 
 

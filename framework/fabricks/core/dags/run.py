@@ -80,6 +80,7 @@ def run(
     **kwargs: Any,
 ) -> RunStatus:
     job_error: Exception | None = None
+    failed_job_name = ""
     if job is None:
         if step is None or not (job_id or (topic and item)):
             raise ValueError("either job or step+job_id or step+topic+item must be provided")
@@ -94,6 +95,7 @@ def run(
         except Exception as e:
             # logged as FAILED below, like any failure of the job's run, so the terminator sees it
             job_error = e
+            failed_job_name = _failed_job_name(step, job_id, topic, item)
 
     if schedule_id is None:
         from databricks.sdk.runtime import dbutils
@@ -129,7 +131,7 @@ def run(
         "schedule_id": schedule_id,
         "schedule": schedule,
         "step": step,
-        "job": str(job) if job is not None else _failed_job_name(step, job_id, topic, item),
+        "job": str(job) if job is not None else failed_job_name,
         "target": "buffer",
     }
     if data is not None:
