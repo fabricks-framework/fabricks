@@ -8,7 +8,7 @@ from pyspark.sql.functions import lit
 
 from fabricks.cdc.base._types import AllowedSources
 from fabricks.cdc.base.generator import Generator
-from fabricks.context.config import IS_DEBUGMODE
+from fabricks.context.config import IS_DEBUGMODE, is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.metastore.table import Table
 from fabricks.metastore.view import create_or_replace_global_temp_view, drop_temp_view
@@ -479,7 +479,9 @@ class Processor(Generator):
         # fails when that is a disabled hive_metastore; dropping the view also uncaches it
         drop_temp_view(self.spark, short_name)
         view = create_or_replace_global_temp_view(short_name, self.spark.sql(sql), job=self)
-        self.spark.sql(f"cache lazy table {view}")
+        # serverless has no SQL cache: the temp view stays uncached there
+        if not is_serverless():
+            self.spark.sql(f"cache lazy table {view}")
         return view
 
     def get_query(self, src: AllowedSources, fix: bool | None = True, **kwargs: Any) -> str:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline

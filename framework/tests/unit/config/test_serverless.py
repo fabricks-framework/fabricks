@@ -174,3 +174,30 @@ def test_run_runs_table_jobs_on_serverless(monkeypatch):
     job.run(invoke=False)
 
     job.for_each_run.assert_called_once()
+
+
+def _materialize(monkeypatch, serverless: bool):
+    from jinja2 import Environment
+
+    from fabricks.cdc import NoCDC
+
+    _runtime(monkeypatch, serverless=serverless)
+    spark = MagicMock(name="spark")
+    cdc = NoCDC("cdc", "cache_gen", "case", spark=spark)
+    monkeypatch.setattr("fabricks.cdc.base.processor.fix_sql", lambda sql: sql)
+    monkeypatch.setattr("fabricks.cdc.base.processor.create_or_replace_global_temp_view", lambda name, *_a, **_k: name)
+    environment = MagicMock(spec=Environment)
+    environment.get_template.return_value.render.return_value = "select 1"
+
+    cdc._materialize_current_view(environment, {})
+    return [c.args[0] for c in spark.sql.call_args_list]
+
+
+def test_current_view_is_not_cached_on_serverless(monkeypatch):
+    assert not any("cache" in s.lower() for s in _materialize(monkeypatch, serverless=True))
+
+
+def test_current_view_is_cached_on_classic(monkeypatch):
+    statements = _materialize(monkeypatch, serverless=False)
+
+    assert [s for s in statements if "cache lazy table" in s] == ["cache lazy table cdc_cache_gen_case__current"]

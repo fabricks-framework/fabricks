@@ -22,6 +22,7 @@ from fabricks.context import (
     Bronzes,
     Golds,
     Silvers,
+    is_serverless,
 )
 from fabricks.context.log import DEFAULT_LOGGER
 from fabricks.core.dependencies import check_dependencies
@@ -246,7 +247,9 @@ class BaseStep:
             df = df.join(table_df, "job_id", how="left_anti")
             df = df.join(view_df, "job_id", how="left_anti")
 
-        df = df.cache()
+        # serverless has no DataFrame cache
+        if not is_serverless():
+            df = df.cache()
 
         errors = []
         if df:
@@ -285,7 +288,8 @@ class BaseStep:
                 errors = new_errors + [e for e in errors if e.get("job_id") in blocked]
                 attempt += 1
 
-        df.unpersist()
+        if not is_serverless():
+            df.unpersist()
 
         # After retries, so objects registered on a retry pass are listed
         # (issue #183).
@@ -306,7 +310,8 @@ class BaseStep:
         df, errors = self._get_dependencies_internal(
             progress_bar=progress_bar, topic=topic, include_manual=include_manual, loglevel=loglevel
         )
-        df.cache()
+        if not is_serverless():
+            df.cache()
 
         DEFAULT_LOGGER.info("update dependencies", extra={"label": self})
 
