@@ -38,8 +38,9 @@ class Table(DbObject):
     def delta_path(self) -> FileSharePath:
         return self.database.delta_path.joinpath("/".join(self.levels))
 
-    @cached_property
+    @property
     def delta_table(self) -> DeltaTable:
+        # not cached: a DeltaTable handle goes stale once the schema changes (DELTA_SCHEMA_CHANGE_SINCE_ANALYSIS)
         return DeltaTable.forPath(self.spark, self.delta_path.string)
 
     @property
@@ -506,7 +507,9 @@ class Table(DbObject):
                             .execute()
                         )
                 except Exception:
-                    DEFAULT_LOGGER.debug("could not widen column %s", row.column, exc_info=True, extra={"label": self})
+                    DEFAULT_LOGGER.warning(
+                        "could not update column %s", row.column, exc_info=True, extra={"label": self}
+                    )
 
     def overwrite_schema(self, df: DataFrame | None = None, schema: StructType | None = None) -> None:
         if df is None and schema is None:
