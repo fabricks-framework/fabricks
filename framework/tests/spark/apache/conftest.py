@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import time
 
 import pytest
 
@@ -31,6 +32,9 @@ os.environ["FABRICKS_ENVIRONMENT"] = "docker"
 os.environ["FABRICKS_IS_DEBUGMODE"] = "FALSE"
 os.environ["FABRICKS_LOGLEVEL"] = "WARNING"
 os.environ["FABRICKS_IS_JOB_CONFIG_FROM_YAML"] = "TRUE"
+# the expected timestamps are UTC; Python and the JVM both read TZ, so another local zone would shift them
+os.environ["TZ"] = "UTC"
+time.tzset()
 
 shutil.rmtree(_LOCAL_STORAGE, ignore_errors=True)
 os.environ["_JAVA_OPTIONS"] = f"-Dderby.system.home={_WORKER_ROOT}"
@@ -45,6 +49,7 @@ from fabricks.utils.spark import get_spark  # noqa: E402
 
 _SPARK: SparkSession = get_spark()
 _SPARK.sql("set spark.sql.sources.default = delta")
+_SPARK.conf.set("spark.sql.session.timeZone", "UTC")
 _SPARK.conf.set("spark.sql.shuffle.partitions", "2")
 _SPARK.conf.set("spark.databricks.delta.snapshotPartitions", "2")
 _SPARK.conf.set("spark.databricks.delta.merge.repartitionBeforeWrite.enabled", "false")
