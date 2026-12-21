@@ -105,6 +105,16 @@ skipping them. With `__source`, the watermark and the target-table
 it also joins the `__key`/`__hash` computation so identical natural
 keys from different feeds don't collide into one row.
 
+**Late-arriving feed (scd2 / `mode: update`, no `__source`)**: the
+watermark is `max(__valid_from)` of the target, shared by every unioned
+source. If feed A fails and feed B loads, the watermark moves to B's
+newest timestamp; when A is re-loaded later, its rows keep their older
+`__valid_from`, fall below the watermark and are skipped on every
+following run — no error, no log. Only a full reload recovers the
+target. Any multi-source job in `mode: update` (scd1 and scd2) needs
+`__source` (or a `pre_run` check that blocks the job while a source is
+missing/failed).
+
 ## Job Config
 
 ```yaml
