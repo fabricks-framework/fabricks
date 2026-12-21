@@ -30,52 +30,19 @@ class SCD(BaseCDC):
         if self.change_data_capture == "scd2":
             self._check_late_rows(src, **kwargs)
 
-    def _late_keys(self, base: str, context: dict, *, compare_hash: bool) -> list[str]:
-        """Keys of source rows that have no target version at their timestamp.
+    def _late_keys(self, context: dict, *, compare_hash: bool) -> list[str]:
+        """Keys of source rows that have no target version at their timestamp (see late_rows.sql.jinja).
 
         With `compare_hash`, only those whose hash differs from the target version in effect at that timestamp, i.e.
         a skipped change rather than a row deduplicated because it repeats the previous state.
         """
-        tgt = context["tgt"]
-        if compare_hash and "__hash" not in self.get_columns(
-            f"select * from {tgt}", backtick=False, sort=False, check=False
-        ):
-            # the target drops __hash from its output: rebuild it the way base.sql.jinja built the source's
-            hash = (
-                Environment(loader=PackageLoader("fabricks.cdc", "templates"))
-                .from_string("{% import 'macros/hash.sql.jinja' as h %}{{ h.add_hash(fields=hashes) }}")
-                .render(hashes=context["hashes"])
-            )
-            tgt = f"(select *, 'upsert' as __operation, {hash} as __hash from {tgt})"
-
-        # deletes are excluded: a hard delete leaves no version starting at its timestamp
-        if compare_hash:
-            sql = f"""
-                {base}
-                __s as (
-                    select __key, __timestamp as __ts, __hash from __base
-                    where __key is not null and not (__operation <=> 'delete')
-                ),
-                __c as (
-                    select s.* from __s s
-                    left anti join {tgt} t on s.__key = t.__key and s.__ts = t.__valid_from
-                )
-                select c.__key from __c c left join {tgt} t on c.__key = t.__key and t.__valid_from <= c.__ts
-                group by c.__key, c.__ts, c.__hash
-                having not (max_by(t.__hash, t.__valid_from) <=> c.__hash)
-                limit 20
-                """
-        else:
-            sql = f"""
-                {base}
-                __s as (
-                    select __key, __timestamp as __ts from __base
-                    where __key is not null and not (__operation <=> 'delete')
-                )
-                select s.__key from __s s
-                left anti join {tgt} t on s.__key = t.__key and s.__ts = t.__valid_from
-                limit 1
-                """
+        has_hash = "__hash" in self.get_columns(
+            f"select * from {context['tgt']}", backtick=False, sort=False, check=False
+        )
+        environment = Environment(loader=PackageLoader("fabricks.cdc", "templates"))
+        sql = environment.get_template("late_rows.sql.jinja").render(
+            **context, compare_hash=compare_hash, rebuild_hash=compare_hash and not has_hash
+        )
         return [r["__key"] for r in self.spark.sql(self.fix_sql(sql)).collect()]
 
     def _check_late_rows(self, src: DataFrame | Table | str, **kwargs: Any) -> None:  # noqa: ANN401 - options bag forwarded through the cdc query pipeline
@@ -99,12 +66,9 @@ class SCD(BaseCDC):
         if context["has_source"] or context["historize_daily"] or "__timestamp" not in context["inputs"]:
             return  # per-source watermark, daily versions, or no per-row timestamp to compare
 
-        environment = Environment(loader=PackageLoader("fabricks.cdc", "templates"))
-        base = environment.get_template("ctes/base.sql.jinja").render(**context)
-
-        if not self._late_keys(base, context, compare_hash=False):
+        if not self._late_keys(context, compare_hash=False):
             return
-        skipped = self._late_keys(base, context, compare_hash=True)
+        skipped = self._late_keys(context, compare_hash=True)
         if skipped:
             raise LateRowsError(
                 f"{self}: source rows older than the target watermark were skipped (e.g. __key {skipped[:3]}); "

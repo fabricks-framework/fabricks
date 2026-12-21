@@ -1,0 +1,31 @@
+{# Post-merge probe for scd2 `mode: update` without __source (issue #275): source upsert rows that have no target
+   version at their (__key, __timestamp). Stage 1 (compare_hash false) only asks whether any exist and reads key and
+   timestamp. Stage 2 (compare_hash true) lists the ones whose hash differs from the target version in effect at that
+   timestamp, i.e. skipped changes rather than deduplicated repeats. Deletes are excluded: a hard delete leaves no
+   version starting at its timestamp. rebuild_hash: the target drops __hash from its output, so derive it as base does. #}
+{% import 'macros/hash.sql.jinja' as h %}
+{% set target %}
+    {% if rebuild_hash -%}
+        (select *, 'upsert' as __operation, {{ h.add_hash(fields=hashes) }} as __hash from {{ tgt }})
+    {%- else -%}
+        {{ tgt }}
+    {%- endif %}
+{% endset %}
+{% include 'ctes/base.sql.jinja' %}
+__s as (
+    select __key, __timestamp as __ts{% if compare_hash %}, __hash{% endif %} from __base
+    where __key is not null and not (__operation <=> 'delete')
+)
+{% if compare_hash %}
+    , __c as (
+        select s.* from __s s left anti join {{ target }} t on s.__key = t.__key and s.__ts = t.__valid_from
+    )
+    select c.__key
+    from __c c
+    left join {{ target }} t on c.__key = t.__key and t.__valid_from <= c.__ts
+    group by c.__key, c.__ts, c.__hash
+    having not (max_by(t.__hash, t.__valid_from) <=> c.__hash)
+    limit 20
+{% else %}
+    select s.__key from __s s left anti join {{ tgt }} t on s.__key = t.__key and s.__ts = t.__valid_from limit 1
+{% endif %}

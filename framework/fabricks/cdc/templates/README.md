@@ -11,6 +11,7 @@ templates/
 ├── merges/         # MERGE statement templates for each CDC type
 ├── queries/        # Query assembly templates for each CDC type
 ├── probe.sql.jinja  # Incremental-filter probe (Processor.fix_context())
+├── late_rows.sql.jinja  # Post-merge scd2 late-row probe (SCD._check_late_rows())
 ├── merge.sql.jinja     # Main merge orchestration
 └── query.sql.jinja     # Main query orchestration
 ```
