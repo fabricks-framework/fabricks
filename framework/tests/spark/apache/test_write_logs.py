@@ -1,9 +1,12 @@
 """write_logs replaces only the (schedule_id, step) partitions of its own rows and never the whole logs table."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 
 from delta.exceptions import ConcurrentAppendException
 from pyspark.errors import AnalysisException
+from pyspark.errors.exceptions.connect import SparkConnectGrpcException
 import pytest
 
 from fabricks.core.dags.base import BaseDags
@@ -108,3 +111,42 @@ def test_get_logs_json_is_written_as_variant(local_spark, logs, monkeypatch):
     dags.write_logs(dags.get_logs("bronze"))
 
     assert logs.dataframe.selectExpr("variant_get(json, '$.a', 'int') as a").collect()[0].a == 1
+
+
+def test_concurrent_writes_to_one_partition_all_succeed(local_spark, logs):
+    writers = 8
+    barrier = Barrier(writers)
+
+    def write(_):
+        df = _rows(local_spark, "s1", "bronze")
+        barrier.wait()
+        BaseDags("s1").write_logs(df)
+
+    with ThreadPoolExecutor(writers) as pool:
+        list(pool.map(write, range(writers)))
+
+    assert [r.status for r in logs.dataframe.collect()] == ["done"]
+    assert _partitions(logs) == ["schedule_id", "step"]
+
+
+def test_write_logs_repairs_a_table_left_by_the_old_fallback(local_spark, logs):
+    old = local_spark.sql("""select 's1' as schedule_id, 'bronze' as step, '{"a": 1}' as json""")
+    old.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(logs.delta_path.string)
+    assert _partitions(logs) == []
+
+    new = local_spark.sql("""select 's2' as schedule_id, 'bronze' as step, parse_json('{"a": 2}') as json""")
+    BaseDags("s2").write_logs(new)
+
+    got = logs.dataframe.selectExpr("schedule_id", "variant_get(json, '$.a', 'int') as a").collect()
+    assert {(r.schedule_id, r.a) for r in got} == {("s1", 1), ("s2", 2)}
+    assert _partitions(logs) == ["schedule_id", "step"]
+
+
+@pytest.mark.parametrize(
+    "message", ["[DELTA_CONCURRENT_APPEND] files were added", "io.delta.exceptions.MetadataChangedException: changed"]
+)
+def test_write_logs_retries_a_conflict_raised_by_spark_connect(monkeypatch, message):
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda _: None)
+    df = _FlakyDf([SparkConnectGrpcException(message)])
+    BaseDags("s1").write_logs(df)
+    assert df.saves == 2

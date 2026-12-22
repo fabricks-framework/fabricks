@@ -11,9 +11,17 @@ from delta.exceptions import (
     MetadataChangedException,
     ProtocolChangedException,
 )
+from pyspark.errors import PySparkException
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import expr
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_exception,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+    wait_random_exponential,
+)
 
 from fabricks.context import FABRICKS_STORAGE, SPARK
 from fabricks.core.dags.log import TABLE_LOG_HANDLER
@@ -30,6 +38,37 @@ DELTA_CONFLICTS = (
     MetadataChangedException,
     ProtocolChangedException,
 )
+# Spark Connect (serverless) never raises the delta.exceptions classes, only their error class or JVM name
+CONNECT_CONFLICT = re.compile(
+    r"DELTA_(CONCURRENT|METADATA_CHANGED|PROTOCOL_CHANGED)|io\.delta\.exceptions\.\w*(Concurrent|Changed)"
+)
+
+
+def _is_conflict(e: BaseException) -> bool:
+    return isinstance(e, DELTA_CONFLICTS) or (
+        isinstance(e, PySparkException) and bool(CONNECT_CONFLICT.search(str(e)))
+    )
+
+
+def _repair_logs(table: Table) -> None:
+    """Restore `json` and the partitioning of a logs table rewritten by the former overwriteSchema fallback."""
+    if not table.exists():
+        return
+
+    df = SPARK.read.format("delta").load(table.delta_path.string)
+    is_string = dict(df.dtypes).get("json") == "string"
+    if not is_string and table.get_details().collect()[0]["partitionColumns"] == ["schedule_id", "step"]:
+        return
+
+    if is_string:
+        df = df.withColumn("json", expr("try_parse_json(json)"))
+    (
+        df.write.format("delta")
+        .mode("overwrite")
+        .option("overwriteSchema", "true")
+        .partitionBy("schedule_id", "step")
+        .save(table.delta_path.string)
+    )
 
 
 class BaseDags:
@@ -103,19 +142,22 @@ class BaseDags:
         )
 
     # overwriteSchema would turn the dynamic partition overwrite into a full table replace: retry only conflicts
+    # jitter: processors of one step write the same partition and would otherwise collide again in lockstep
     @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type(DELTA_CONFLICTS),
+        stop=stop_after_attempt(10),
+        wait=wait_random_exponential(multiplier=1, max=10),
+        retry=retry_if_exception(_is_conflict),
         reraise=True,
     )
     def write_logs(self, df: DataFrame) -> None:
+        table = Table("fabricks", "logs")
+        _repair_logs(table)
         (
             df.write.format("delta")
             .mode("overwrite")
             .option("mergeSchema", "true")
             .option("partitionOverwriteMode", "dynamic")
-            .save(Table("fabricks", "logs").delta_path.string)
+            .save(table.delta_path.string)
         )
 
     def remove_invalid_characters(self, s: str) -> str:
