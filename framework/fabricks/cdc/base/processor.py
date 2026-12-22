@@ -466,8 +466,35 @@ class Processor(Generator):
         if context.get("has_source"):
             assert row.sources, "no sources found"
             context["sources"] = row.sources
+        else:
+            self._warn_late_rows(context)
 
         return context
+
+    def _warn_late_rows(self, context: dict) -> None:
+        # without __source one watermark covers every unioned table, so a late row of a lagging table is dropped
+        # silently (issue #275)
+        if (
+            context["slice"] != "update"
+            or context["cdc"] not in ("scd1", "scd2")
+            or context["historize_daily"]  # intraday rows are dropped on purpose, they would all count as late
+            or not ((context["has_key"] or context["add_key"]) and (context["has_hash"] or context["add_hash"]))
+        ):
+            return
+
+        # a diagnostic only, it must never fail the load (e.g. a new hashed column the target does not have yet)
+        try:
+            environment = Environment(loader=PackageLoader("fabricks.cdc", "templates"))
+            sql = fix_sql(environment.get_template("late.sql.jinja").render(**context))
+            late = self.spark.sql(sql).collect()[0][0]
+            if late:
+                DEFAULT_LOGGER.warning(
+                    f"{late} source rows are older than the update watermark and missing from the target, "
+                    "add a __source column",
+                    extra={"label": self},
+                )
+        except Exception:
+            DEFAULT_LOGGER.warning("fail to check for late rows", exc_info=True, extra={"label": self})
 
     def _materialize_current_view(self, environment: Environment, context: dict) -> str:
         # current_view feeds several consumers (rectify, the scd1/scd2 merge-key anti-join), each pruning different

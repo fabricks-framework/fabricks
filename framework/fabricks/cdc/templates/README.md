@@ -11,6 +11,7 @@ templates/
 ├── merges/         # MERGE statement templates for each CDC type
 ├── queries/        # Query assembly templates for each CDC type
 ├── probe.sql.jinja  # Incremental-filter probe (Processor.fix_context())
+├── late.sql.jinja   # Rows the shared update watermark dropped
 ├── merge.sql.jinja     # Main merge orchestration
 └── query.sql.jinja     # Main query orchestration
 ```
@@ -75,6 +76,13 @@ hash computation away, which could OOM executors on wide batches (see
 - `src_ref`: Source reference, pre-built in Python (`Processor._probe_source_ref`)
 - `tgt`: Target table name (update mode)
 - `timestamp_col`: `__valid_from` for scd2, `__timestamp` otherwise
+
+### late.sql.jinja
+
+Run by `Processor._warn_late_rows()` after the probe, for scd1/scd2 `mode: update` jobs without `__source` (not
+`historize_daily`). Counts source rows below the slice that the target never applied, so the job can warn that the
+shared watermark dropped them (see [issue #275](https://github.com/fabricks-framework/fabricks/issues/275)). Unlike
+the probe it builds `__base` and reads the whole target.
 
 ## CTEs (Common Table Expressions)
 

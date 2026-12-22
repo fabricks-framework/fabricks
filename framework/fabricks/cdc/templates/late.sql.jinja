@@ -1,0 +1,44 @@
+{# Source rows the update slice drops (below the watermark) that the target never applied: late rows of a lagging
+   table when several tables share one watermark (issue #275). scd1 keeps one row per key, so only the newest source
+   row of a key can be missing; scd2 keeps versions, matched by hash (derived like ctes/current.sql.jinja) or, for
+   deduplicated ties, by timestamp. A delete leaves no version: it is missing while an older one is still current. #}
+{% import 'macros/hash.sql.jinja' as h -%}
+{% include 'ctes/base.sql.jinja' %}
+{% if cdc == "scd1" %}
+    __last as (
+        select * from
+            (select *, row_number() over (partition by __key order by __timestamp desc) as __rn from __base)
+        where __rn == 1
+    ),
+{% endif %}
+__late as (
+    select s.__key, s.__hash, s.__operation, s.__timestamp
+    from {{ '__last' if cdc == "scd1" else '__base' }} s
+    where not ({{ slices }})
+),
+__missing as (
+    select l.__key
+    from __late l
+    left anti join
+        {% if cdc == "scd1" %}
+            {{ tgt }} t on l.__key == t.__key and t.__timestamp >= l.__timestamp
+        {% else %}
+            (
+                select
+                    'current' as __operation,
+                    __valid_from as __timestamp,
+                    {% if add_key %} {{ h.add_key(fields=keys) }} as __key, {% else %} __key, {% endif %}
+                    {% if add_hash %} {{ h.add_hash(fields=hashes) }} as __hash {% else %} __hash {% endif %}
+                from {{ tgt }}
+            ) t on l.__key == t.__key and (l.__hash == t.__hash or l.__timestamp == t.__timestamp)
+        {% endif %}
+    where l.__key is not null and not l.__operation <=> 'delete'
+    union all
+    select l.__key
+    from __late l
+    left semi join
+        {{ tgt }} c on l.__key == c.__key and c.{{ '__valid_from' if cdc == "scd2" else '__timestamp' }} < l.__timestamp
+        {% if cdc == "scd2" or soft_delete %} and c.__is_current {% endif %}
+    where l.__operation <=> 'delete'
+)
+select count(*) as late from __missing

@@ -7,6 +7,8 @@ tests/unit/config/test_fix_context_avoids_full_hash_scan.py
 legitimately hashes every field.
 """
 
+from unittest.mock import ANY, MagicMock
+
 from pyspark.sql.types import Row
 import pytest
 
@@ -203,3 +205,77 @@ def test_each_source_follows_its_own_operations_whatever_the_other_sources_do(
         current = current.where("__is_current")
     expected = sorted((base + offset, name) for base, mode in sources.values() for offset, name in LIVE[mode].items())
     assert sorted((r.id, r.name) for r in current.select("id", "name").collect()) == expected, sources
+
+
+def test_scd2_update_without_source_warns_about_rows_below_the_shared_watermark(local_spark, monkeypatch):
+    # https://github.com/fabricks-framework/fabricks/issues/275: orders and lines unioned into one job
+    logger = MagicMock(name="logger")
+    monkeypatch.setattr("fabricks.cdc.base.processor.DEFAULT_LOGGER", logger)
+    cdc = SCD2("cdc", "late_rows_no_source", spark=local_spark)
+    columns = "id string, status string, amount double, __operation string, __timestamp string"
+    options = {"keys": "id", "add_key": True}
+
+    history = [
+        ("order-1", "open", None, "upsert", "2024-01-01 09:00:00"),
+        ("order-5", "open", None, "upsert", "2024-01-02 09:00:00"),
+        ("order-5", "void", None, "upsert", "2024-01-02 09:00:00"),  # tie: deduplication keeps one
+        ("order-1", "paid", None, "upsert", "2024-01-03 09:00:00"),
+        ("order-2", "open", None, "upsert", "2024-01-01 09:00:00"),
+        ("order-3", "open", None, "upsert", "2024-01-01 09:00:00"),
+        ("order-3", "open", None, "delete", "2024-01-02 09:00:00"),
+        ("line-1", None, 10.5, "upsert", "2024-01-05 09:05:00"),  # the lines source sets the watermark
+    ]
+    cdc.update(local_spark.createDataFrame(history, columns), **options)
+    logger.warning.assert_not_called()
+
+    late = [
+        ("order-1", "shipped", None, "upsert", "2024-01-05 09:02:00"),  # new version of a known key
+        ("order-4", "open", None, "upsert", "2024-01-05 09:02:00"),  # new key
+        ("order-2", "open", None, "delete", "2024-01-05 09:02:00"),  # delete of a key that stays current
+    ]
+    newer = [("line-2", None, 7.0, "upsert", "2024-01-06 09:00:00")]
+    cdc.update(local_spark.createDataFrame(history + late + newer, columns), **options)
+
+    assert [c.args[0] for c in logger.warning.call_args_list] == [
+        "3 source rows are older than the update watermark and missing from the target, add a __source column"
+    ]
+    current = cdc.table.dataframe.where("__is_current").select("id", "status").collect()
+    assert sorted((r.id, r.status) for r in current) == [
+        ("line-1", None),
+        ("line-2", None),
+        ("order-1", "paid"),
+        ("order-2", "open"),
+        ("order-5", ANY),
+    ]
+
+
+def test_scd1_update_without_source_does_not_warn_about_superseded_history(local_spark, monkeypatch):
+    # scd1 keeps only the newest row of a key, so a source that keeps history redelivers rows the target dropped
+    logger = MagicMock(name="logger")
+    monkeypatch.setattr("fabricks.cdc.base.processor.DEFAULT_LOGGER", logger)
+    cdc = SCD1("cdc", "late_rows_scd1", spark=local_spark)
+    columns = "id string, status string, __operation string, __timestamp string"
+    options = {"keys": "id", "add_key": True}
+
+    history = [
+        ("order-1", "open", "upsert", "2024-01-01 09:00:00"),  # superseded in the same batch, never loaded
+        ("order-1", "paid", "upsert", "2024-01-03 09:00:00"),
+        ("order-2", "open", "upsert", "2024-01-01 09:00:00"),
+        ("line-1", "open", "upsert", "2024-01-05 09:05:00"),
+    ]
+    cdc.update(local_spark.createDataFrame(history, columns), **options)
+    history += [
+        ("order-2", "open", "delete", "2024-01-06 09:00:00"),  # hard delete: the key leaves the target
+        ("line-2", "open", "upsert", "2024-01-07 09:00:00"),  # the watermark moves past the delete
+    ]
+    cdc.update(local_spark.createDataFrame(history, columns), **options)
+    cdc.update(local_spark.createDataFrame(history, columns), **options)
+    logger.warning.assert_not_called()
+
+    late = [("order-1", "shipped", "upsert", "2024-01-05 09:02:00")]
+    cdc.update(local_spark.createDataFrame(history + late, columns), **options)
+
+    assert [c.args[0] for c in logger.warning.call_args_list] == [
+        "1 source rows are older than the update watermark and missing from the target, add a __source column"
+    ]
+    assert sorted(r.id for r in cdc.table.dataframe.collect()) == ["line-1", "line-2", "order-1"]

@@ -105,6 +105,23 @@ skipping them. With `__source`, the watermark and the target-table
 it also joins the `__key`/`__hash` computation so identical natural
 keys from different feeds don't collide into one row.
 
+This applies to any `update` job reading several tables, a gold `union`
+included. It happens when one load fails or lags: the others move the
+watermark past its rows, and no later run picks them up. An scd1/scd2
+`update` job without `__source` logs a warning when such rows are missing
+from the target:
+
+```
+N source rows are older than the update watermark and missing from the target, add a __source column
+```
+
+The warning does not load them, and `historize_daily` jobs are not checked.
+The check costs an extra read of the source and the target on each run.
+Adding `__source` to an existing table: follow with a full reload, the rows
+already there have no source to match on, and the reload also recovers the
+dropped ones. A `pre_run` check that stops the job when an upstream load
+failed avoids the gap in the first place.
+
 ## Job Config
 
 ```yaml
