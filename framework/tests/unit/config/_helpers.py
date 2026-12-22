@@ -54,7 +54,7 @@ def probe_spark(
     def _sql(sql: str) -> MagicMock:
         result = MagicMock()
         lowered = sql.strip().lower()
-        if lowered.startswith("select count(*)") or "as `late`" in lowered:
+        if lowered.startswith("select count(*)"):
             result.collect.return_value = [[rows]]
         elif "slices" in lowered:
             result.collect.return_value = [Row(slices=slices, sources=sources)]

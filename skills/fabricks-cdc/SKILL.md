@@ -105,25 +105,11 @@ skipping them. With `__source`, the watermark and the target-table
 it also joins the `__key`/`__hash` computation so identical natural
 keys from different feeds don't collide into one row.
 
-This applies to any `update` job reading several tables, a gold `union`
-included. It happens when one load fails or lags: the others move the
-watermark past its rows, and no later run picks them up. When such rows are
-missing from the target, an scd2 `update` job without `__source` fails before
-the merge, and an scd1 one logs a warning:
-
-```
-N source rows are older than the update watermark and missing from the target, add a __source column and reload
-```
-
-The job keeps failing until the table is reloaded: a full reload recovers the
-rows. Add `__source` first so it does not happen again (an existing table needs
-that reload anyway, its rows have no source to match on). A `pre_run` check
-that stops the job when an upstream load failed avoids the gap in the first
-place. `historize_daily` jobs are not checked. The check costs an extra read of
-the source and the target on each run.
-
-Off serverless, the scd2 check caches the job's whole source (dropped after the merge), so size executor memory and
-disk for it. Serverless has no SQL cache: there the check and the merge each compute the source.
+A gold SQL job with `mode: update` (scd1/scd2) and no `__source` also guards against this. After each load it logs
+every input table's latest `__valid_from` (or `__timestamp`) in the target's `fabricks.input_watermarks` table
+property. Before the next load, a row above its input's logged value but not above the target watermark arrived late:
+scd2 fails, scd1 warns. A truncate or reload resets the log. Not checked: the first load, silver, notebook jobs,
+`historize_daily`, and inputs with neither column. A late row in a lookup-only input also fails the job.
 
 ## Job Config
 

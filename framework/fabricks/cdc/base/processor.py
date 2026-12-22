@@ -28,10 +28,6 @@ def _get_overwrite(inputs: list[str], *, truncate_as_reload: bool, **add: Any) -
     return overwrite
 
 
-class LateRowsError(Exception):
-    pass
-
-
 def _probe_timestamp_col(context: dict) -> str:
     if context["cdc"] != "scd2":
         return "__timestamp"
@@ -470,57 +466,8 @@ class Processor(Generator):
         if context.get("has_source"):
             assert row.sources, "no sources found"
             context["sources"] = row.sources
-        else:
-            self._check_late_rows(context)
 
         return context
-
-    def _check_late_rows(self, context: dict) -> None:
-        # without __source one watermark covers every unioned table, so a late row of a lagging table is dropped
-        # silently (issue #275)
-        if (
-            context["slice"] != "update"
-            or context["cdc"] not in ("scd1", "scd2")
-            or context["historize_daily"]  # intraday rows are dropped on purpose, they would all count as late
-            or not ((context["has_key"] or context["add_key"]) and (context["has_hash"] or context["add_hash"]))
-        ):
-            return
-
-        # scd2 history cannot be repaired by a later run, so it fails before the merge; scd1 only warns
-        strict = context["cdc"] == "scd2"
-        # serverless has no SQL cache
-        if strict and not is_serverless() and context["format"] != "dataframe":  # get_data() passes a query
-            self._cache_source(context)
-
-        try:
-            environment = Environment(loader=PackageLoader("fabricks.cdc", "templates"))
-            sql = fix_sql(environment.get_template("late.sql.jinja").render(**context))
-            late = self.spark.sql(sql).collect()[0][0]
-        except Exception:
-            if strict:
-                raise
-            DEFAULT_LOGGER.warning("fail to check for late rows", exc_info=True, extra={"label": self})
-            return
-
-        if not late:
-            return
-
-        message = (
-            f"{late} source rows are older than the update watermark and missing from the target, "
-            "add a __source column and reload"
-        )
-        if strict:
-            raise LateRowsError(message)
-        DEFAULT_LOGGER.warning(message, extra={"label": self})
-
-    def _cache_source(self, context: dict) -> None:
-        # the late check and the merge both read the whole source: compute it once. Dropped after the merge.
-        name = f"{self.qualified_name}__source"
-        src = context["src"] if context["format"] == "query" else f"select * from {context['src']}"
-        drop_temp_view(self.spark, name)
-        view = create_or_replace_global_temp_view(name, self.spark.sql(src), job=self)
-        self.spark.sql(f"cache lazy table {view}")
-        context["src"], context["format"] = view, "global_temp_view"
 
     def _materialize_current_view(self, environment: Environment, context: dict) -> str:
         # current_view feeds several consumers (rectify, the scd1/scd2 merge-key anti-join), each pruning different

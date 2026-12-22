@@ -29,6 +29,9 @@ def _sql_quote(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
+INPUT_WATERMARKS = "fabricks.input_watermarks"  # see cdc/base/late.py
+
+
 class Table(DbObject):
     @classmethod
     def from_step_topic_item(cls, step: str, topic: str, item: str, spark: SparkSession | None = SPARK) -> Self:
@@ -376,6 +379,8 @@ class Table(DbObject):
 
         DEFAULT_LOGGER.warning("truncate table", extra={"label": self})
         self.spark.sql(f"truncate table {self.qualified_name}")
+        # the logged input watermarks describe rows that are gone
+        self.spark.sql(f"alter table {self.qualified_name} unset tblproperties if exists ({INPUT_WATERMARKS})")
 
     def schema_drifted(
         self,

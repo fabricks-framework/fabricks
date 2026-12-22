@@ -7,13 +7,14 @@ tests/unit/config/test_fix_context_avoids_full_hash_scan.py
 legitimately hashes every field.
 """
 
-from unittest.mock import ANY, MagicMock
+from datetime import datetime
 
 from pyspark.sql.types import Row
 import pytest
 
 from fabricks.cdc import SCD1, SCD2
-from fabricks.cdc.base.processor import LateRowsError
+from fabricks.cdc.base.late import LateRowsError, check_late_rows, input_watermarks, log_input_watermarks
+from fabricks.metastore.table import INPUT_WATERMARKS
 from tests.spark.apache.cdc_frames import FAR_FUTURE, history, rows
 
 
@@ -208,130 +209,30 @@ def test_each_source_follows_its_own_operations_whatever_the_other_sources_do(
     assert sorted((r.id, r.name) for r in current.select("id", "name").collect()) == expected, sources
 
 
-def test_scd2_update_without_source_fails_on_rows_below_the_shared_watermark(local_spark):
+def test_rows_arriving_below_the_shared_watermark_are_caught_from_the_logged_input_watermarks(local_spark):
     # https://github.com/fabricks-framework/fabricks/issues/275: orders and lines unioned into one job
-    cdc = SCD2("cdc", "late_rows_no_source", spark=local_spark)
-    columns = "id string, status string, amount double, __operation string, __timestamp string"
-    options = {"keys": "id", "add_key": True}
+    cdc = SCD2("cdc", "late_inputs", spark=local_spark)
+    inputs = ["cdc.late_orders", "cdc.late_lines"]
+    columns = "id string, __valid_from timestamp"
 
-    history = [
-        ("order-1", "open", None, "upsert", "2024-01-01 09:00:00"),
-        ("order-5", "open", None, "upsert", "2024-01-02 09:00:00"),
-        ("order-5", "void", None, "upsert", "2024-01-02 09:00:00"),  # tie: deduplication keeps one
-        ("order-1", "paid", None, "upsert", "2024-01-03 09:00:00"),
-        ("order-2", "open", None, "upsert", "2024-01-01 09:00:00"),
-        ("order-3", "open", None, "upsert", "2024-01-01 09:00:00"),
-        ("order-3", "open", None, "delete", "2024-01-02 09:00:00"),
-        ("line-1", None, 10.5, "upsert", "2024-01-05 09:05:00"),  # the lines source sets the watermark
-    ]
-    cdc.update(local_spark.createDataFrame(history, columns), **options)
+    def append(table: str, id: str, at: str):
+        df = local_spark.createDataFrame([(id, datetime.fromisoformat(at))], columns)
+        df.write.mode("append").saveAsTable(table)
 
-    late = [
-        ("order-1", "shipped", None, "upsert", "2024-01-05 09:02:00"),  # new version of a known key
-        ("order-4", "open", None, "upsert", "2024-01-05 09:02:00"),  # new key
-        ("order-2", "open", None, "delete", "2024-01-05 09:02:00"),  # delete of a key that stays current
-    ]
-    newer = [("line-2", None, 7.0, "upsert", "2024-01-06 09:00:00")]
-    with pytest.raises(LateRowsError, match=r"^3 source rows"):
-        cdc.update(local_spark.createDataFrame(history + late + newer, columns), **options)
+    append("cdc.late_orders", "order-1", "2024-01-01 09:00:00")
+    append("cdc.late_lines", "line-1", "2024-01-05 09:05:00")  # the lines input sets the watermark
+    sql = " union all ".join(f"select id, __valid_from as __timestamp from {t}" for t in inputs)
+    cdc.update(local_spark.sql(sql), keys="id", add_key=True)
 
-    # it fails before the merge: nothing is written, not even the newer row
-    current = cdc.table.dataframe.where("__is_current").select("id", "status").collect()
-    assert sorted((r.id, r.status) for r in current) == [
-        ("line-1", None),
-        ("order-1", "paid"),
-        ("order-2", "open"),
-        ("order-5", ANY),
-    ]
+    check_late_rows(cdc.table, inputs, "scd2")  # nothing logged yet
+    log_input_watermarks(cdc.table, input_watermarks(local_spark, inputs))
 
+    append("cdc.late_orders", "order-2", "2024-01-06 09:00:00")  # above the watermark: the load picks it up
+    check_late_rows(cdc.table, inputs, "scd2")
 
-def test_scd1_update_without_source_does_not_warn_about_superseded_history(local_spark, monkeypatch):
-    # scd1 keeps only the newest row of a key, so a source that keeps history redelivers rows the target dropped
-    logger = MagicMock(name="logger")
-    monkeypatch.setattr("fabricks.cdc.base.processor.DEFAULT_LOGGER", logger)
-    cdc = SCD1("cdc", "late_rows_scd1", spark=local_spark)
-    columns = "id string, status string, __operation string, __timestamp string"
-    options = {"keys": "id", "add_key": True}
+    append("cdc.late_orders", "order-3", "2024-01-02 09:00:00")  # arrived late, below the watermark
+    with pytest.raises(LateRowsError, match=r"^1 input rows.*cdc\.late_orders"):
+        check_late_rows(cdc.table, inputs, "scd2")
 
-    history = [
-        ("order-1", "open", "upsert", "2024-01-01 09:00:00"),  # superseded in the same batch, never loaded
-        ("order-1", "paid", "upsert", "2024-01-03 09:00:00"),
-        ("order-2", "open", "upsert", "2024-01-01 09:00:00"),
-        ("line-1", "open", "upsert", "2024-01-05 09:05:00"),
-    ]
-    cdc.update(local_spark.createDataFrame(history, columns), **options)
-    history += [
-        ("order-2", "open", "delete", "2024-01-06 09:00:00"),  # hard delete: the key leaves the target
-        ("line-2", "open", "upsert", "2024-01-07 09:00:00"),  # the watermark moves past the delete
-    ]
-    cdc.update(local_spark.createDataFrame(history, columns), **options)
-    cdc.update(local_spark.createDataFrame(history, columns), **options)
-    logger.warning.assert_not_called()
-
-    late = [("order-1", "shipped", "upsert", "2024-01-05 09:02:00")]
-    cdc.update(local_spark.createDataFrame(history + late, columns), **options)
-
-    assert [c.args[0] for c in logger.warning.call_args_list] == [
-        "1 source rows are older than the update watermark and missing from the target, "
-        "add a __source column and reload"
-    ]
-    assert sorted(r.id for r in cdc.table.dataframe.collect()) == ["line-1", "line-2", "order-1"]
-
-
-def test_scd2_update_replaying_the_issue_275_timeline(local_spark):
-    cdc = SCD2("cdc", "late_rows_issue_275", spark=local_spark)
-    columns = "id string, status int, amount double, __timestamp string"
-
-    def run(orders: list, lines: list) -> None:
-        union = local_spark.createDataFrame(orders, columns).union(local_spark.createDataFrame(lines, columns))
-        cdc.update(union, keys="id", add_key=True)
-
-    def statuses() -> list:
-        current = cdc.table.dataframe.where("__is_current and id = 'order-42'")
-        return [r.status for r in current.collect()]
-
-    orders = [("order-42", 5, None, "2024-01-01 09:00:00")]
-    lines = [("line-1", None, 10.0, "2024-01-01 09:00:00")]
-    run(orders, lines)  # day 1 09:00
-
-    lines += [("line-1", None, 12.0, "2024-01-02 09:05:00")]
-    run(orders, lines)  # day 2 09:05: the orders load failed, its 09:02 change is not in raw yet
-
-    orders += [("order-42", 7, None, "2024-01-02 09:02:00")]  # day 2 14:00: the orders load is re-run
-    for _ in range(2):  # every later run
-        with pytest.raises(LateRowsError, match=r"^1 source rows"):
-            run(orders, lines)
-    assert statuses() == [5]
-
-
-def test_scd2_reload_with_a_source_column_recovers_the_rows_of_the_issue_275_timeline(local_spark):
-    cdc = SCD2("cdc", "late_rows_issue_275_recovery", spark=local_spark)
-    columns = "id string, status int, __timestamp string, __source string"
-    keys = {"keys": "id", "add_key": True}
-
-    def union(rows: list, *, with_source: bool = True):
-        df = local_spark.createDataFrame(rows, columns)
-        return df if with_source else df.drop("__source")
-
-    seed = [("order-42", 5, "2024-01-01 09:00:00", "orders"), ("line-1", 1, "2024-01-01 09:00:00", "lines")]
-    cdc.update(union(seed, with_source=False), **keys)
-    newer_line = ("line-1", 2, "2024-01-02 09:05:00", "lines")
-    cdc.update(union([*seed, newer_line], with_source=False), **keys)
-    late_order = ("order-42", 7, "2024-01-02 09:02:00", "orders")
-    everything = [*seed, newer_line, late_order]
-    with pytest.raises(LateRowsError):
-        cdc.update(union(everything, with_source=False), **keys)
-
-    # the documented way out: add __source, then reload the table in full
-    cdc.update_schema(union(everything), **keys)
-    cdc.table.truncate()
-    cdc.update(union(everything), **keys)
-
-    # and from then on a lagging source is loaded, whatever the other one did meanwhile
-    later_line = ("line-1", 3, "2024-01-03 09:05:00", "lines")
-    cdc.update(union([*everything, later_line]), **keys)
-    lagging_order = ("order-42", 8, "2024-01-03 09:02:00", "orders")
-    cdc.update(union([*everything, later_line, lagging_order]), **keys)
-
-    current = cdc.table.dataframe.where("__is_current").select("id", "status").collect()
-    assert sorted((r.id, r.status) for r in current) == [("line-1", 3), ("order-42", 8)]
+    cdc.table.truncate()  # forgets the log, so the reload that follows is not checked against it
+    assert cdc.table.get_property(INPUT_WATERMARKS) is None
