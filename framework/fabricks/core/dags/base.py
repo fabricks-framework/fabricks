@@ -50,27 +50,6 @@ def _is_conflict(e: BaseException) -> bool:
     )
 
 
-def _repair_logs(table: Table) -> None:
-    """Restore `json` and the partitioning of a logs table rewritten by the former overwriteSchema fallback."""
-    if not table.exists():
-        return
-
-    df = SPARK.read.format("delta").load(table.delta_path.string)
-    is_string = dict(df.dtypes).get("json") == "string"
-    if not is_string and table.get_details().collect()[0]["partitionColumns"] == ["schedule_id", "step"]:
-        return
-
-    if is_string:
-        df = df.withColumn("json", expr("try_parse_json(json)"))
-    (
-        df.write.format("delta")
-        .mode("overwrite")
-        .option("overwriteSchema", "true")
-        .partitionBy("schedule_id", "step")
-        .save(table.delta_path.string)
-    )
-
-
 class BaseDags:
     def __init__(self, schedule_id: str) -> None:
         self.schedule_id = schedule_id
@@ -150,14 +129,12 @@ class BaseDags:
         reraise=True,
     )
     def write_logs(self, df: DataFrame) -> None:
-        table = Table("fabricks", "logs")
-        _repair_logs(table)
         (
             df.write.format("delta")
             .mode("overwrite")
             .option("mergeSchema", "true")
             .option("partitionOverwriteMode", "dynamic")
-            .save(table.delta_path.string)
+            .save(Table("fabricks", "logs").delta_path.string)
         )
 
     def remove_invalid_characters(self, s: str) -> str:

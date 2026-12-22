@@ -10,7 +10,7 @@ from pyspark.errors.exceptions.connect import SparkConnectGrpcException
 import pytest
 
 from fabricks.core.dags.base import BaseDags
-from fabricks.deploy.tables import create_table_log
+from fabricks.deploy.tables import create_table_log, repair_table_log
 from fabricks.metastore.table import Table
 
 
@@ -129,10 +129,16 @@ def test_concurrent_writes_to_one_partition_all_succeed(local_spark, logs):
     assert _partitions(logs) == ["schedule_id", "step"]
 
 
-def test_write_logs_repairs_a_table_left_by_the_old_fallback(local_spark, logs):
+def test_repair_table_log_fixes_a_table_left_by_the_old_fallback(local_spark, logs):
     old = local_spark.sql("""select 's1' as schedule_id, 'bronze' as step, '{"a": 1}' as json""")
     old.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(logs.delta_path.string)
     assert _partitions(logs) == []
+
+    repair_table_log()
+    assert _partitions(logs) == ["schedule_id", "step"]
+    version = logs.get_last_version()
+    repair_table_log()
+    assert logs.get_last_version() == version
 
     new = local_spark.sql("""select 's2' as schedule_id, 'bronze' as step, parse_json('{"a": 2}') as json""")
     BaseDags("s2").write_logs(new)
