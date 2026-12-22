@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from pyspark.errors.exceptions.base import IllegalArgumentException
 from pyspark.sql import DataFrame
 
@@ -8,12 +10,14 @@ from fabricks.core.dags import DagGenerator, DagProcessor, DagTerminator, run
 from fabricks.utils.helpers import run_in_parallel, run_notebook
 
 
-def standalone(schedule: str | None = None) -> None:
+def standalone(schedule: str | None = None, notebook: bool | None = None) -> None:
     """
     Run a schedule in standalone mode based on the given schedule.
 
     Args:
         schedule (str | None): The schedule to run. If None, it will be retrieved from task values or widgets.
+        notebook (bool | None): False runs the jobs of every step in-process, True in one run notebook each.
+            If None, each step's `notebook` option decides.
     """
     from databricks.sdk.runtime import dbutils, spark
 
@@ -32,6 +36,7 @@ def standalone(schedule: str | None = None) -> None:
             step=task,
             schedule_id=schedule_id,
             schedule=schedule,
+            **({} if notebook is None else {"notebook": str(notebook).lower()}),
         )
 
     _ = run_in_parallel(_schedule, steps)
@@ -63,7 +68,14 @@ def terminate(schedule_id: str | None = None) -> None:
         t.terminate()
 
 
-def process(step: str | None = None, schedule_id: str | None = None, schedule: str | None = None) -> None:
+def process(
+    step: str | None = None,
+    schedule_id: str | None = None,
+    schedule: str | None = None,
+    notebook: bool | None = None,
+    pre_run_callable: Callable | None = None,
+    post_run_callable: Callable | None = None,
+) -> None:
     """
     Process a schedule based on the given schedule ID, schedule, and step.
 
@@ -72,6 +84,14 @@ def process(step: str | None = None, schedule_id: str | None = None, schedule: s
             from task values or widgets.
         schedule (str | None): The schedule to process. If None, it will be retrieved from task values or widgets.
         step (str | None): The step to process. If None, it will be retrieved from widgets.
+        notebook (bool | None): False runs the jobs in-process (in the receiver threads), True in one run notebook
+            each. If None, the `notebook` widget (set by `standalone`) or the step's `notebook` option decides.
+        pre_run_callable (Callable | None): In-process only, called before each job, like `run()`'s. Replaces the
+            logic of a customised run notebook, which the in-process path does not start.
+        post_run_callable (Callable | None): In-process only, called after each job.
+
+    In-process jobs each get their own derived spark session, like a run notebook; Spark Connect falls back to the
+    shared one.
     """
     from databricks.sdk.runtime import dbutils
 
@@ -99,9 +119,22 @@ def process(step: str | None = None, schedule_id: str | None = None, schedule: s
 
     assert step is not None, "step must be provided either as an argument or widget."
 
+    if notebook is None:
+        try:
+            notebook = {"true": True, "false": False}.get(dbutils.widgets.get("notebook").strip().lower())
+        except Exception:  # a process notebook without the widget leaves it to the step option
+            notebook = None
+
     DEFAULT_LOGGER.info(f"processing {step} in {schedule} ({schedule_id})", extra={"label": "scheduler"})
 
-    with DagProcessor(schedule_id=schedule_id, schedule=schedule, step=step) as p:
+    with DagProcessor(
+        schedule_id=schedule_id,
+        schedule=schedule,
+        step=step,
+        notebook=notebook,
+        pre_run_callable=pre_run_callable,
+        post_run_callable=post_run_callable,
+    ) as p:
         p.process()
 
 

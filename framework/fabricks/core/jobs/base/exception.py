@@ -36,6 +36,10 @@ class JobConfigError(FabricksError):
     log_message: ClassVar[str] = "invalid job options"
 
 
+class SharedSparkSessionError(JobConfigError):
+    """An in-process job sets `spark_options`, but its spark session is shared with the other running jobs."""
+
+
 class CheckError(FabricksError):
     is_stale: ClassVar[bool] = False
     should_restore: ClassVar[bool] = False
