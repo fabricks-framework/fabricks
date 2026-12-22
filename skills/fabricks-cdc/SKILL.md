@@ -122,6 +122,9 @@ that stops the job when an upstream load failed avoids the gap in the first
 place. `historize_daily` jobs are not checked. The check costs an extra read of
 the source and the target on each run.
 
+Off serverless, the scd2 check caches the job's whole source (dropped after the merge), so size executor memory and
+disk for it. Serverless has no SQL cache: there the check and the merge each compute the source.
+
 ## Job Config
 
 ```yaml

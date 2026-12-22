@@ -1,8 +1,9 @@
 {# Source rows the update slice drops (below the watermark) that the target never applied: late rows of a lagging
-   table when several tables share one watermark (issue #275). The merge hints keep the target from being broadcast
-   through the driver. scd1 keeps one row per key, so only the newest source row of a key can be missing. scd2 keeps
-   versions: first matched on key and timestamp, and only the rest is hashed (like ctes/current.sql.jinja), which
-   clears deduplicated repeats. A delete leaves no version: it is missing while an older one is still current. #}
+   table when several tables share one watermark (issue #275). Late and target rows are stacked and matched with
+   windows, so __late is referenced once: Spark re-runs the whole source query per CTE reference. scd1 keeps one row
+   per key, so only the newest source row of a key can be missing. scd2 keeps versions: a row is applied if the
+   target has its timestamp or its hash (computed like ctes/current.sql.jinja), which clears deduplicated repeats.
+   A delete leaves no version: it is missing while an older one is still current. #}
 {% import 'macros/hash.sql.jinja' as h -%}
 {% include 'ctes/base.sql.jinja' %}
 {% if cdc == "scd1" %}
@@ -17,38 +18,43 @@ __late as (
     from {{ '__last' if cdc == "scd1" else '__base' }} s
     where not ({{ slices }})
 ),
-__unmatched as (
-    select /*+ merge(t) */ l.*
-    from __late l
-    left anti join
-        {{ tgt }} t on l.__key == t.__key
-        {% if cdc == "scd1" %} and t.__timestamp >= l.__timestamp
-        {% else %} and t.__valid_from == l.__timestamp
-        {% endif %}
-    where l.__key is not null and not l.__operation <=> 'delete'
-),
-__missing as (
-    {% if cdc == "scd1" %}
-        select __key from __unmatched
-    {% else %}
-        select /*+ merge(t) */ l.__key
-        from __unmatched l
-        left anti join
-            (
-                select
-                    'current' as __operation,
-                    {% if add_key %} {{ h.add_key(fields=keys) }} as __key, {% else %} __key, {% endif %}
-                    {% if add_hash %} {{ h.add_hash(fields=hashes) }} as __hash {% else %} __hash {% endif %}
-                from {{ tgt }}
-                where __key in (select __key from __unmatched)
-            ) t on l.__key == t.__key and l.__hash == t.__hash
-    {% endif %}
+__all as (
+    select __key, __hash, __operation, __timestamp, false as __is_target, false as __is_live from __late
     union all
-    select /*+ merge(c) */ l.__key
-    from __late l
-    left semi join
-        {{ tgt }} c on l.__key == c.__key and c.{{ '__valid_from' if cdc == "scd2" else '__timestamp' }} < l.__timestamp
-        {% if cdc == "scd2" or soft_delete %} and c.__is_current {% endif %}
-    where l.__operation <=> 'delete'
+    select
+        __key, __hash, __operation, __timestamp, true as __is_target,
+        {% if cdc == "scd2" or soft_delete %} __is_current {% else %} true {% endif %} as __is_live
+    from
+        (
+            select
+                'current' as __operation,
+                {% if add_key %} {{ h.add_key(fields=keys) }} as __key, {% else %} __key, {% endif %}
+                {% if cdc == "scd1" %} cast(null as string) as __hash, __timestamp,
+                {% else %}
+                    {% if add_hash %} {{ h.add_hash(fields=hashes) }} as __hash, {% else %} __hash, {% endif %}
+                    __valid_from as __timestamp,
+                {% endif %}
+                {% if cdc == "scd2" or soft_delete %} __is_current {% else %} true as __is_current {% endif %}
+            from {{ tgt }}
+        )
+),
+__matched as (
+    select
+        *,
+        min(if(__is_live, __timestamp, null)) over (partition by __key) as __oldest_live,
+        {% if cdc == "scd1" %}
+            coalesce(max(if(__is_target, __timestamp, null)) over (partition by __key) >= __timestamp, false)
+        {% else %}
+            (
+                count_if(__is_target) over (partition by __key, __timestamp) > 0
+                or count_if(__is_target) over (partition by __key, __hash) > 0
+            )
+        {% endif %} as __is_applied
+    from __all
 )
-select count(*) as late from __missing
+select count(*) as late
+from __matched
+where
+    not __is_target
+    and __key is not null
+    and if(__operation <=> 'delete', coalesce(__oldest_live < __timestamp, false), not __is_applied)

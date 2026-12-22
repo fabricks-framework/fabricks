@@ -10,7 +10,7 @@ from fabricks.cdc.base._types import AllowedSources
 from fabricks.cdc.base.processor import Processor
 from fabricks.context.config import IS_DEBUGMODE
 from fabricks.context.log import DEFAULT_LOGGER
-from fabricks.metastore.view import create_or_replace_global_temp_view
+from fabricks.metastore.view import create_or_replace_global_temp_view, drop_temp_view
 from fabricks.utils._types import DataFrameLike
 from fabricks.utils.helpers import backticks
 from fabricks.utils.sqlglot import fix as fix_sql
@@ -123,3 +123,5 @@ class Merger(Processor):
         merge = self.get_merge_query(view, **kwargs)
         DEFAULT_LOGGER.debug("exec merge", extra={"label": self, "sql": merge})
         self.spark.sql(merge, src=view)
+        if self.change_data_capture == "scd2":
+            drop_temp_view(self.spark, f"{self.qualified_name}__source")  # uncaches it

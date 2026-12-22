@@ -488,6 +488,10 @@ class Processor(Generator):
 
         # scd2 history cannot be repaired by a later run, so it fails before the merge; scd1 only warns
         strict = context["cdc"] == "scd2"
+        # serverless has no SQL cache
+        if strict and not is_serverless() and context["format"] != "dataframe":  # get_data() passes a query
+            self._cache_source(context)
+
         try:
             environment = Environment(loader=PackageLoader("fabricks.cdc", "templates"))
             sql = fix_sql(environment.get_template("late.sql.jinja").render(**context))
@@ -508,6 +512,15 @@ class Processor(Generator):
         if strict:
             raise LateRowsError(message)
         DEFAULT_LOGGER.warning(message, extra={"label": self})
+
+    def _cache_source(self, context: dict) -> None:
+        # the late check and the merge both read the whole source: compute it once. Dropped after the merge.
+        name = f"{self.qualified_name}__source"
+        src = context["src"] if context["format"] == "query" else f"select * from {context['src']}"
+        drop_temp_view(self.spark, name)
+        view = create_or_replace_global_temp_view(name, self.spark.sql(src), job=self)
+        self.spark.sql(f"cache lazy table {view}")
+        context["src"], context["format"] = view, "global_temp_view"
 
     def _materialize_current_view(self, environment: Environment, context: dict) -> str:
         # current_view feeds several consumers (rectify, the scd1/scd2 merge-key anti-join), each pruning different

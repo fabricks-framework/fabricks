@@ -82,7 +82,9 @@ hash computation away, which could OOM executors on wide batches (see
 Run by `Processor._check_late_rows()` after the probe, for scd1/scd2 `mode: update` jobs without `__source` (not
 `historize_daily`). Counts source rows below the slice that the target never applied, so an scd2 job fails and an scd1 job warns that the
 shared watermark dropped them (see [issue #275](https://github.com/fabricks-framework/fabricks/issues/275)). Unlike
-the probe it builds `__base` and reads the whole target.
+the probe it builds `__base` and reads the whole target. It references `__late` once, because Spark re-runs the
+source query per CTE reference; off serverless an scd2 job also caches the source, so the check and the merge share
+one read (dropped after the merge).
 
 ## CTEs (Common Table Expressions)
 
