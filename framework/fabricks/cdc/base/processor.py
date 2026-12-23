@@ -474,7 +474,17 @@ class Processor(Generator):
         # columns, which defeats Spark's CTE reuse and re-reads the target once per consumer (issue #202). Cache the
         # projected rows once under a stable global temp view; lazy, so the scan runs inside the merge query's own job.
         short_name = f"{self.qualified_name}__current"
-        sql = fix_sql(environment.get_template("ctes/current.sql.jinja").render(**context))
+        sql = environment.get_template("ctes/current.sql.jinja").render(**context)
+        # lazy caching keeps every column selected here, and only rectify and nocdc delete_missing read the full row
+        if not context.get("rectify") and not (context.get("cdc") == "nocdc" and context.get("delete_missing")):
+            keep = {"__key", "__source"}
+            if context.get("cdc") != "scd0":
+                keep.add("__hash")
+            if context.get("historize_daily"):
+                keep.add("__timestamp")
+            # projected outside: __hash refers to the __operation column of the inner select
+            sql = f"select {', '.join(c for c in context.get('intermediates', []) if c in keep)} from ({sql})"
+        sql = fix_sql(sql)
         # not `uncache table if exists`: a missing global temp view falls through to the default catalog, which
         # fails when that is a disabled hive_metastore; dropping the view also uncaches it
         drop_temp_view(self.spark, short_name)
