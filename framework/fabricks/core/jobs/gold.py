@@ -224,10 +224,11 @@ class Gold(BaseJob):
         from fabricks.context import Steps
 
         sql = self.get_sql()
+        # a blank file is a failed read, not "no parents": raising keeps the existing edges (#287)
+        # a commented-out one does mean no parents; invalid sql raises when parsed
+        if not sql.strip():
+            raise ValueError(f"{self}: blank sql, no parents can be derived")
         statements = parse_script_expressions(sql)
-        # no statement means an unreadable definition, not "no parents": raising keeps the existing edges (#287)
-        if not statements:
-            raise ValueError(f"{self}: no sql statement found, no parents can be derived")
         if any(isinstance(s, exp.Command) for s in statements):
             DEFAULT_LOGGER.warning("opaque sql statement, declare its parents explicitly", extra={"label": self})
 
