@@ -9,7 +9,10 @@ from fabricks.core.jobs.gold import Gold
 
 
 def _resolve(sql: str) -> list[str]:
-    return Gold._get_sql_dependencies(SimpleNamespace(get_sql=lambda: sql, __str__=lambda _: "gold.a_b"))
+    paths = SimpleNamespace(to_runtime=SimpleNamespace(get_sql=lambda: sql))
+    job = SimpleNamespace(_resolver=SimpleNamespace(mode="memory", paths=paths))
+    job.get_sql = lambda: Gold.get_sql(job)  # the real one: it strips comments before the blank check
+    return Gold._get_sql_dependencies(job)
 
 
 @pytest.mark.parametrize(("sql", "error"), [("", ValueError), ("  \n", ValueError), ("select * from (", ParseError)])

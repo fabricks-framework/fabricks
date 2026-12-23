@@ -225,8 +225,8 @@ class Gold(BaseJob):
 
         sql = self.get_sql()
         # a blank file is a failed read, not "no parents": raising keeps the existing edges (#287)
-        # a commented-out one does mean no parents; invalid sql raises when parsed
-        if not sql.strip():
+        # a commented-out one does mean no parents, but get_sql() strips it to blank too, so look at the file
+        if not sql.strip() and not self._resolver.paths.to_runtime.get_sql().strip():
             raise ValueError(f"{self}: blank sql, no parents can be derived")
         statements = parse_script_expressions(sql)
         if any(isinstance(s, exp.Command) for s in statements):
