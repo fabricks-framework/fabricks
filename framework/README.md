@@ -106,6 +106,40 @@ gold:
       option1: value1
 ```
 
+By default every job of a step runs in its own run notebook (`dbutils.notebook.run`), which isolates jobs but costs
+driver CPU for each start. Set `notebook: false` under `options` (all steps) or under a step's `options` (that step) to run
+its jobs in the processor's receiver threads instead:
+
+```yaml
+options:
+  notebook: false # default for every step
+silver:
+  - name: silver
+    options:
+      notebook: true # keep run notebooks for this step
+```
+
+In-process jobs differ from notebook jobs in three ways:
+
+- `timeouts.job` still applies: a job that exceeds it is marked failed and its dependents are released, but its thread cannot
+  be killed: it runs on until the Python process exits. The same holds for a step that exceeds `timeouts.step`.
+- A customised run notebook is not started. Pass `pre_run_callable` / `post_run_callable` to `schedules.process()` from your
+  process notebook instead; they run around every job, as `run()`'s do.
+- `notebook_id` in the logs is that of the calling task, not of a per-job notebook run.
+
+Each in-process job gets its own derived spark session (`newSession()`), as it would in its own notebook, so SQL conf set by
+a job stays with it. This is weaker than a run notebook: jobs still share the Python process, the cache and global temp
+views.
+
+Under Spark Connect (standard/shared access mode, serverless) there is no `newSession()`, so all jobs share one session. The
+step logs a warning, and a job with its own `spark_options` fails with `SharedSparkSessionError`. Settings changed by
+code running in the step's process (extenders, parsers, `pre_run_callable` / `post_run_callable`), such as
+`spark.conf.set`, are not detected and affect every job running alongside. For such jobs, use `notebook: true` on their step
+or run on a dedicated cluster. Pre-run and post-run notebooks are unaffected, they get their own session.
+
+`schedules.process(notebook=...)` and `schedules.standalone(notebook=...)` override the option for one run.
+
+
 A more advanced config can be found in the [tests](tests/spark/databricks/runtime/fabricks/conf.5589296195699698.yml)
 
 ## 🥉 Bronze Step

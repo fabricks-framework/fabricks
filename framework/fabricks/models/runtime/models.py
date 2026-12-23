@@ -81,6 +81,8 @@ class RuntimeOptions(BaseModel):
     type_widening: bool | None = None
     catalog: str | None = None
     workers: int = 16
+    # False runs a step's jobs in the processor's receiver threads instead of one run notebook each
+    notebook: bool = True
     timeouts: RuntimeTimeoutOptions
     retention_days: int = 7
     timezone: str = str(UTC)
