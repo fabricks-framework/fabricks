@@ -4,6 +4,7 @@ from hashlib import md5 as hashlib_md5
 import logging
 from pathlib import Path
 import sys
+import threading
 from types import ModuleType
 from typing import Any, Literal
 
@@ -48,6 +49,26 @@ def run_threads(func: Callable, iter: list | DataFrame | range | set, workers: i
     return run_in_parallel(func, iter, workers)
 
 
+_SILENCED: dict[logging.Logger, tuple[int, int]] = {}  # logger -> (level to restore, overlapping calls)
+_SILENCED_LOCK = threading.Lock()
+
+
+def _silence(logger: logging.Logger, level: int) -> None:
+    with _SILENCED_LOCK:
+        saved, count = _SILENCED.get(logger, (logger.getEffectiveLevel(), 0))
+        _SILENCED[logger] = (saved, count + 1)
+        logger.setLevel(level)
+
+
+def _unsilence(logger: logging.Logger) -> None:
+    with _SILENCED_LOCK:
+        saved, count = _SILENCED.pop(logger)
+        if count > 1:
+            _SILENCED[logger] = (saved, count - 1)
+        else:
+            logger.setLevel(saved)
+
+
 def run_in_parallel(
     func: Callable,
     iterable: list | DataFrame | range | set,
@@ -61,9 +82,6 @@ def run_in_parallel(
     if logger is None:
         logger = logging.getLogger()
 
-    current_loglevel = logger.getEffectiveLevel()
-    logger.setLevel(loglevel)
-
     items = list(iterable.collect() if isinstance(iterable, DataFrameLike) else iterable)
 
     def _collect(mapped: Iterable[Any]) -> list[Any]:
@@ -74,6 +92,7 @@ def run_in_parallel(
 
         return list(mapped)
 
+    _silence(logger, loglevel)
     try:
         if run_as == "Pool":
             from multiprocessing import Pool
@@ -87,7 +106,7 @@ def run_in_parallel(
             with ThreadPoolExecutor(max_workers=workers) as exe:
                 return _collect(exe.map(func, items))
     finally:
-        logger.setLevel(current_loglevel)
+        _unsilence(logger)
 
 
 def run_notebook(path: GitPath, timeout: int | None = None, **kwargs: Any) -> None:  # noqa: ANN401 - forwarded straight to dbutils.notebook.run
