@@ -7,10 +7,14 @@ tests/unit/config/test_fix_context_avoids_full_hash_scan.py
 legitimately hashes every field.
 """
 
+from datetime import datetime
+
 from pyspark.sql.types import Row
 import pytest
 
 from fabricks.cdc import SCD1, SCD2
+from fabricks.cdc.base.late import LateRowsError, check_late_rows, input_watermarks, log_input_watermarks
+from fabricks.metastore.table import INPUT_WATERMARKS
 from tests.spark.apache.cdc_frames import FAR_FUTURE, history, rows
 
 
@@ -203,3 +207,32 @@ def test_each_source_follows_its_own_operations_whatever_the_other_sources_do(
         current = current.where("__is_current")
     expected = sorted((base + offset, name) for base, mode in sources.values() for offset, name in LIVE[mode].items())
     assert sorted((r.id, r.name) for r in current.select("id", "name").collect()) == expected, sources
+
+
+def test_rows_arriving_below_the_shared_watermark_are_caught_from_the_logged_input_watermarks(local_spark):
+    # https://github.com/fabricks-framework/fabricks/issues/275: orders and lines unioned into one job
+    cdc = SCD2("cdc", "late_inputs", spark=local_spark)
+    inputs = ["cdc.late_orders", "cdc.late_lines"]
+    columns = "id string, __valid_from timestamp"
+
+    def append(table: str, id: str, at: str):
+        df = local_spark.createDataFrame([(id, datetime.fromisoformat(at))], columns)
+        df.write.mode("append").saveAsTable(table)
+
+    append("cdc.late_orders", "order-1", "2024-01-01 09:00:00")
+    append("cdc.late_lines", "line-1", "2024-01-05 09:05:00")  # the lines input sets the watermark
+    sql = " union all ".join(f"select id, __valid_from as __timestamp from {t}" for t in inputs)
+    cdc.update(local_spark.sql(sql), keys="id", add_key=True)
+
+    check_late_rows(cdc.table, inputs, "scd2")  # nothing logged yet
+    log_input_watermarks(cdc.table, input_watermarks(local_spark, inputs))
+
+    append("cdc.late_orders", "order-2", "2024-01-06 09:00:00")  # above the watermark: the load picks it up
+    check_late_rows(cdc.table, inputs, "scd2")
+
+    append("cdc.late_orders", "order-3", "2024-01-02 09:00:00")  # arrived late, below the watermark
+    with pytest.raises(LateRowsError, match=r"^1 input rows.*cdc\.late_orders"):
+        check_late_rows(cdc.table, inputs, "scd2")
+
+    cdc.table.truncate()  # forgets the log, so the reload that follows is not checked against it
+    assert cdc.table.get_property(INPUT_WATERMARKS) is None

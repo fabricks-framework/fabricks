@@ -45,6 +45,7 @@ class StepOptions(BaseModel):
     workers: int | None = None
     timeouts: StepTimeoutOptions | None = None
     skip_if_stale: bool | None = None
+    notebook: bool | None = None
 
 
 class BronzeOptions(StepOptions):

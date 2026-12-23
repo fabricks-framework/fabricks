@@ -8,6 +8,7 @@ from fabricks.core.schedules import process
 dbutils.widgets.text("step", "---")
 dbutils.widgets.text("schedule_id", "---")
 dbutils.widgets.text("schedule", "---")
+dbutils.widgets.text("notebook", "")
 
 # COMMAND ----------
 

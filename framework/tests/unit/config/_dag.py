@@ -21,6 +21,9 @@ JOB_ID = "job-1"
 class _Job:
     skip_if_stale: bool
 
+    def isolate_spark_session(self) -> None:
+        pass
+
 
 def receive(
     semblance,

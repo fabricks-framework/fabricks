@@ -17,6 +17,7 @@ from fabricks.context.spark_session import (
     add_spark_options_to_spark,
     apply_spark_options,
 )
+from fabricks.core.jobs.base.exception import SharedSparkSessionError
 from fabricks.metastore.table import Table
 from fabricks.models import (
     AllowedChangeDataCaptures,
@@ -64,6 +65,11 @@ def _derive_session(parent: SparkSession) -> SparkSession:
         return parent
 
 
+def shares_spark_session() -> bool:
+    """True where newSession() is unsupported (Spark Connect), so in-process jobs cannot be isolated."""
+    return _derive_session(SPARK) is SPARK
+
+
 def build_step_spark_session(step: str, options: SparkOptions | None) -> SparkSession:
     if not options:
         return SPARK
@@ -87,26 +93,46 @@ class JobResolver:
     """Config/option resolution (job -> step -> runtime) and the spark/cdc/table handles built from it."""
 
     _spark: SparkSession | None = None  # Keep mutable - has side effects
+    _isolated: bool = False
 
     def __init__(self, job: BaseJob) -> None:
         self.job = job
 
+    def isolate_session(self) -> None:
+        """Give this job its own session, as its own run notebook would; call before the job first uses `spark`."""
+        self._isolated = True
+        self._spark = None
+
     @property
     def spark(self) -> SparkSession:
         # runtime -> step -> job; a tier derives a new session only when it
-        # configures spark_options, otherwise it reuses its parent's.
+        # configures spark_options (or the job is isolated), otherwise it reuses its parent's.
         if not self._spark:
             step_session = build_step_spark_session(self.job.step, self.step_spark_options)
 
             job_spark = self.spark_options
-            if job_spark:
+            if job_spark or self._isolated:
                 DEFAULT_LOGGER.debug("derive job-level spark session", extra={"label": self.job})
                 spark = _derive_session(step_session)
-                # newSession() doesn't reliably carry the parent's settings
-                # (see build_step_spark_session); reapply the whole chain.
-                add_spark_options_to_spark(spark)
-                apply_spark_options(spark, self.step_spark_options)
-                apply_spark_options(spark, job_spark)
+                derived = spark is not step_session
+                if self._isolated and job_spark and not derived:
+                    raise SharedSparkSessionError(
+                        f"{self.job} sets spark_options, which would change the session shared by all in-process "
+                        "jobs (no newSession() under Spark Connect). Set `notebook: true` on the step, or run on a "
+                        "dedicated cluster."
+                    )
+                if self._isolated and derived:
+                    # a step without spark_options hands out the runtime session, whose baseline is not inherited
+                    add_catalog_to_spark(spark=spark)
+                    if not IS_UNITY_CATALOG:
+                        add_credentials_to_spark(spark=spark)
+                # without newSession() (Spark Connect) concurrent jobs share the session: isolation must not mutate it
+                if job_spark or derived:
+                    # newSession() doesn't reliably carry the parent's settings
+                    # (see build_step_spark_session); reapply the whole chain.
+                    add_spark_options_to_spark(spark)
+                    apply_spark_options(spark, self.step_spark_options)
+                    apply_spark_options(spark, job_spark)
             else:
                 spark = step_session
 

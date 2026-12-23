@@ -204,10 +204,12 @@ class AzureTableLogHandler(logging.Handler):
             pass
 
     def flush(self) -> None:
-        if not self.buffer:  # resolving the lazy table just to upsert nothing is I/O (also at logging.shutdown)
-            return
-        self.table.upsert(self.buffer)
-        self.buffer.clear()
+        # in-process job threads share this handler: unlocked, clear() drops rows logged during the upsert
+        with self.lock:  # ty:ignore[invalid-context-manager]
+            if not self.buffer:  # resolving the lazy table just to upsert nothing is I/O (also at logging.shutdown)
+                return
+            self.table.upsert(self.buffer)
+            self.buffer.clear()
 
     def clear_buffer(self) -> None:
         self.buffer = []

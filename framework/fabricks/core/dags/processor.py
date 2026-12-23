@@ -1,8 +1,10 @@
+from collections.abc import Callable
 import json
 from multiprocessing import Process
 import threading
 import time
 from typing import Self
+from uuid import uuid4
 
 from azure.core.exceptions import AzureError
 from pyspark.sql import DataFrame
@@ -13,17 +15,33 @@ from fabricks.core.dags.base import BaseDags
 from fabricks.core.dags.log import LOGGER, TABLE_LOG_HANDLER
 from fabricks.core.dags.run import RunStatus, run
 from fabricks.core.jobs import get_job
+from fabricks.core.jobs.base.resolver import shares_spark_session
 from fabricks.core.steps.get_step import get_step
 from fabricks.utils.azure_queue import AzureQueue
 from fabricks.utils.azure_table import AzureTable
 from fabricks.utils.log import LogStatus
 
+# threads of timed-out in-process jobs: a late DONE from one would make DagTerminator count its job as successful
+_ABANDONED: set[str] = set()
+LOGGER.addFilter(lambda record: record.threadName not in _ABANDONED)
+
 
 class DagProcessor(BaseDags):
-    def __init__(self, schedule_id: str, schedule: str, step: str, notebook: bool = True) -> None:
+    def __init__(
+        self,
+        schedule_id: str,
+        schedule: str,
+        step: str,
+        notebook: bool | None = None,
+        pre_run_callable: Callable | None = None,
+        post_run_callable: Callable | None = None,
+    ) -> None:
         self.step = get_step(step=step)
         self.schedule = schedule
-        self.notebook = notebook
+        self.notebook = self.step.notebook if notebook is None else notebook
+        # in-process stand-in for a customised run notebook; the notebook path ignores them
+        self.pre_run_callable = pre_run_callable
+        self.post_run_callable = post_run_callable
 
         super().__init__(schedule_id=schedule_id)
 
@@ -200,7 +218,7 @@ class DagProcessor(BaseDags):
                             status = result  # ty:ignore[invalid-assignment]
 
                         else:
-                            status = run(job=job, schedule_id=self.schedule_id, schedule=self.schedule)
+                            status = self._run_in_process(job)
 
                     except Exception:
                         LOGGER.warning(LogStatus.FAILED, extra={"label": j.get("Job")})
@@ -217,6 +235,36 @@ class DagProcessor(BaseDags):
 
                 else:
                     time.sleep(2)
+
+    def _run_in_process(self, job) -> RunStatus:  # noqa: ANN001
+        # dbutils.notebook.run enforces timeouts.job; a bare run() would only be bounded by the step timeout
+        outcome: dict = {}
+        job.isolate_spark_session()  # a run notebook gives each job its own session; so does the in-process path
+
+        def _target() -> None:
+            try:
+                outcome["status"] = run(
+                    job=job,
+                    schedule_id=self.schedule_id,
+                    schedule=self.schedule,
+                    pre_run_callable=self.pre_run_callable,
+                    post_run_callable=self.post_run_callable,
+                )
+            except BaseException as e:  # re-raised below, in the receiver thread
+                outcome["error"] = e
+
+        # ponytail: a thread can't be killed, so a timed-out job keeps running as a daemon until the step ends
+        # unique name: it identifies the thread's log records if it is abandoned
+        t = threading.Thread(target=_target, name=f"{threading.current_thread().name}Job-{uuid4().hex}", daemon=True)
+        t.start()
+        t.join(timeout=self.step.timeouts.job)
+
+        if t.is_alive():
+            _ABANDONED.add(t.name)
+            raise TimeoutError(f"{job} timed out after {self.step.timeouts.job}s")
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["status"]
 
     def get_scheduled(self, azure_table: AzureTable | None = None) -> list[dict]:
         query = f"PartitionKey eq 'statuses' and Status eq 'scheduled' and Step eq '{self.step}'"
@@ -245,16 +293,36 @@ class DagProcessor(BaseDags):
             for receiver in receivers:
                 receiver.join()
 
+    def _run_step(self) -> bool:
+        """Run the sender and receivers, bounded by the step timeout; True if it timed out."""
+        if self.notebook:
+            p = Process(target=self._process)
+            p.start()
+            p.join(timeout=self.step.timeouts.step)
+            timed_out = p.is_alive()  # before terminate(), which gives a killed child an exit code
+            p.terminate()
+            return timed_out
+
+        # no fork: the child would inherit the Spark Connect gRPC channel, which is not fork-safe, and its queries hang
+        # ponytail: a thread can't be killed, so a timed-out step keeps running as a daemon until the interpreter exits
+        t = threading.Thread(target=self._process, name=f"{str(self.step).capitalize()}Step", daemon=True)
+        t.start()
+        t.join(timeout=self.step.timeouts.step)
+        return t.is_alive()
+
     def process(self) -> None:
         scheduled = self.get_scheduled()
 
         if len(scheduled) > 0:
             LOGGER.info("start", extra={"label": str(self.step)})
 
-            p = Process(target=self._process)
-            p.start()
-            p.join(timeout=self.step.timeouts.step)
-            p.terminate()
+            if not self.notebook and shares_spark_session():
+                LOGGER.warning(
+                    "notebook: false under Spark Connect: all jobs share one spark session, without isolation",
+                    extra={"label": str(self.step)},
+                )
+
+            timed_out = self._run_step()
 
             try:
                 with self.get_azure_queue() as queue:
@@ -263,7 +331,7 @@ class DagProcessor(BaseDags):
                 # Queue may already be deleted or not exist
                 pass
 
-            if p.exitcode is None:
+            if timed_out:
                 LOGGER.critical("timeout", extra={"label": str(self.step)})
                 raise ValueError(f"{self.step} timed out")
 
