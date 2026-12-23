@@ -49,9 +49,10 @@ def test_merges_do_not_share_the_current_view(spark, monkeypatch):
     assert first != second
 
 
-def test_merge_drops_its_current_view(spark, monkeypatch):
+def test_merge_drops_its_views(spark, monkeypatch):
     _merge(spark, monkeypatch, "a")
 
     (view,) = _views(spark)
     dropped = [c.args[0] for c in spark.catalog.dropGlobalTempView.call_args_list]
     assert dropped.count(view) == 2  # before caching, and after the merge
+    assert {view.replace("__current", kind) for kind in ("__merge", "__data")} <= set(dropped)

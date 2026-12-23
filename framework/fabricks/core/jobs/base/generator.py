@@ -12,6 +12,7 @@ from fabricks.core.dependencies import check_dependencies
 from fabricks.core.jobs.base.resolver import resolve_option
 from fabricks.metastore.table import SchemaDiff
 from fabricks.metastore.view import create_or_replace_global_temp_view
+from fabricks.models import SchemaDependencies
 
 if TYPE_CHECKING:
     from fabricks.core.jobs.base.job import BaseJob
@@ -64,10 +65,10 @@ class JobGenerator:
         DEFAULT_LOGGER.info("update dependencies", extra={"label": self.job})
 
         deps = self.job.get_dependencies()
-        if deps:
-            df = self.job.spark.createDataFrame([d.model_dump() for d in deps])
-            cdc = NoCDC("fabricks", self.job.step, "dependencies")
-            cdc.delete_missing(df, keys=["dependency_id"], update_where=f"job_id = '{self.job.job_id}'", uuid=True)
+        # an empty frame still has to be merged: it removes the job's last edge
+        df = self.job.spark.createDataFrame([d.model_dump() for d in deps], SchemaDependencies)
+        cdc = NoCDC("fabricks", self.job.step, "dependencies")
+        cdc.delete_missing(df, keys=["dependency_id"], update_where=f"job_id = '{self.job.job_id}'", uuid=True)
 
         check_dependencies(self.job.step, self.job.job_id)
 
