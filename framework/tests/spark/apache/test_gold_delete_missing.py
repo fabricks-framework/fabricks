@@ -67,5 +67,5 @@ def test_gold_nocdc_delete_missing_caches_change_set(local_spark, monkeypatch):
 
     [(view, cached)] = seen
     assert cached
-    assert not local_spark.catalog.isCached(view)
+    assert not local_spark.catalog.tableExists(view)  # dropped after the merge (#288)
     assert [row.name for row in job.table.dataframe.collect()] == ["changed"]

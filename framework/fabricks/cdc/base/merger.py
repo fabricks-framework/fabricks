@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any
+from uuid import uuid4
 
 from jinja2 import Environment, PackageLoader
 from pyspark.sql import DataFrame
@@ -10,7 +12,7 @@ from fabricks.cdc.base._types import AllowedSources
 from fabricks.cdc.base.processor import Processor
 from fabricks.context.config import IS_DEBUGMODE, is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
-from fabricks.metastore.view import create_or_replace_global_temp_view
+from fabricks.metastore.view import create_or_replace_global_temp_view, drop_temp_view
 from fabricks.utils._types import DataFrameLike
 from fabricks.utils.helpers import backticks
 from fabricks.utils.sqlglot import fix as fix_sql
@@ -118,27 +120,37 @@ class Merger(Processor):
         return bool(new - {c.lower() for c in self.table.columns})
 
     def merge(self, src: AllowedSources, **kwargs: Any) -> None:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
-        if not self.table.exists():
-            self.create_table(src, **kwargs)
+        # parallel merges into one table differ in scope: a shared view name lets one delete the other's rows (#288)
+        kwargs.pop("uuid", None)
+        suffix = kwargs["view_suffix"] = f"__{uuid4().hex}"
 
-        df = self.get_data(src, **kwargs)
-        # with delete_missing the change set already holds the deletes, so no rows means an unchanged target
-        check = bool(kwargs.get("delete_missing")) and not self._has_new_columns(df)
-        cache = check and not is_serverless()
-        if cache:
-            df.cache()  # read twice: by the check and by the MERGE
-
+        df, cache = None, False
         try:
+            if not self.table.exists():
+                self.create_table(src, **kwargs)
+
+            df = self.get_data(src, **kwargs)
+            # with delete_missing the change set already holds the deletes, so no rows means an unchanged target
+            check = bool(kwargs.get("delete_missing")) and not self._has_new_columns(df)
+            cache = check and not is_serverless()
+            if cache:
+                df.cache()  # read twice: by the check and by the MERGE
+
             if check and df.isEmpty():
                 DEFAULT_LOGGER.debug("no changes, merge skipped", extra={"label": self})
                 return
 
-            global_temp_view = f"{self.qualified_name}__merge"
-            view = create_or_replace_global_temp_view(global_temp_view, df, uuid=kwargs.get("uuid", False), job=self)
+            view = create_or_replace_global_temp_view(f"{self.qualified_name}__merge{suffix}", df, job=self)
 
             merge = self.get_merge_query(view, **kwargs)
             DEFAULT_LOGGER.debug("exec merge", extra={"label": self, "sql": merge})
             self.spark.sql(merge, src=view)
+
         finally:
             if cache:
                 df.unpersist()
+
+            for kind in ("merge", "current", "data"):
+                # dropping also uncaches; a failed cleanup must not mask the merge error
+                with contextlib.suppress(Exception):
+                    drop_temp_view(self.spark, f"{self.qualified_name}__{kind}{suffix}")

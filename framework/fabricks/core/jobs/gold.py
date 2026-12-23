@@ -7,6 +7,7 @@ from typing import Any, Literal, Self
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import expr
 from pyspark.sql.types import Row
+from sqlglot import exp
 
 from fabricks.cdc.base.late import check_late_rows, input_watermarks, log_input_watermarks
 from fabricks.cdc.nocdc import NoCDC
@@ -20,7 +21,7 @@ from fabricks.metastore.view import create_or_replace_global_temp_view
 from fabricks.models import JobDependency, JobGoldOptions, RegisterOptions, StepGoldConf, StepGoldOptions
 from fabricks.utils.notebook import get_notebook_dependencies
 from fabricks.utils.path.git import GitPath
-from fabricks.utils.sqlglot import fix, get_tables, parse_script
+from fabricks.utils.sqlglot import fix, get_tables, parse_script, parse_script_expressions
 
 _UDF_PATTERN = re.compile(rf"(?<={UDF_PREFIX})\w*(?=\()")
 
@@ -223,8 +224,17 @@ class Gold(BaseJob):
     def _get_sql_dependencies(self) -> list[str]:
         from fabricks.context import Steps
 
+        sql = self.get_sql()
+        # a blank file is a failed read, not "no parents": raising keeps the existing edges (#287)
+        # a commented-out one does mean no parents, but get_sql() strips it to blank too, so look at the file
+        if not sql.strip() and not self._resolver.paths.to_runtime.get_sql().strip():
+            raise ValueError(f"{self}: blank sql, no parents can be derived")
+        statements = parse_script_expressions(sql)
+        if any(isinstance(s, exp.Command) for s in statements):
+            DEFAULT_LOGGER.warning("opaque sql statement, declare its parents explicitly", extra={"label": self})
+
         steps = [str(s) for s in Steps]
-        return get_tables(self.get_sql(), allowed_databases=steps)
+        return get_tables(sql, allowed_databases=steps)
 
     def _notebook_path(self) -> GitPath:
         # option_rules: at most one run invoker when notebook is true
