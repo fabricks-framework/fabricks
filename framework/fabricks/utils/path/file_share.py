@@ -80,7 +80,6 @@ class FileSharePath(BasePath):
         from databricks.sdk.runtime import dbutils
 
         if self.exists():
-            list(self._rm(self.string))
             dbutils.fs.rm(self.string, recurse=True)
 
     def _list_fs(self, depth: int) -> list:
@@ -128,19 +127,6 @@ class FileSharePath(BasePath):
                 yield from self._yield(child.path)
             else:
                 yield str(child.path)
-
-    def _rm(self, path: str) -> Iterator[bool]:
-        from databricks.sdk.runtime import dbutils
-
-        try:
-            for child in dbutils.fs.ls(path):
-                if child.isDir():  # type: ignore
-                    yield from self._rm(child.path)
-                else:
-                    yield dbutils.fs.rm(child.path, recurse=True)
-
-        except Exception:
-            return
 
 
 def _fileshare_class(value: str) -> type["FileSharePath"]:
