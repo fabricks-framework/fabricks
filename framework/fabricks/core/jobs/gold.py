@@ -9,6 +9,7 @@ from pyspark.sql.functions import expr
 from pyspark.sql.types import Row
 from sqlglot import exp
 
+from fabricks.cdc.base.late import check_late_rows, input_watermarks, log_input_watermarks
 from fabricks.cdc.nocdc import NoCDC
 from fabricks.context import is_serverless
 from fabricks.context.log import DEFAULT_LOGGER
@@ -411,6 +412,23 @@ class Gold(BaseJob):
 
         return context
 
+    def _late_check_inputs(self, df: DataFrame) -> list[str]:
+        """Tables to check for late rows (issue #275): empty unless one watermark is shared by the sql's inputs."""
+        if (
+            self._resolver.mode != "update"
+            or self._resolver.change_data_capture not in ["scd1", "scd2"]
+            or "__source" in df.columns
+            or self.historize_daily
+            or self.options.notebook
+        ):
+            return []
+
+        try:
+            tables = self._get_sql_dependencies()
+        except FileNotFoundError:  # for_each_batch fed directly, without a sql file: no inputs to read
+            return []
+        return [t for t in tables if t != self.qualified_name and self.spark.catalog.tableExists(t)]
+
     def for_each_batch(self, df: DataFrame, batch: int | None = None, **kwargs: Any) -> None:  # noqa: ARG002, ANN401 - `batch` kept to match BaseJob.for_each_batch; heterogeneous options bag
         assert self.is_table, f"{self._resolver.mode} not allowed"
 
@@ -439,6 +457,11 @@ class Gold(BaseJob):
             DEFAULT_LOGGER.warning(f"skip run, {message}", extra={"label": self})
             raise SkipRunCheckWarning(message)
 
+        inputs = self._late_check_inputs(df)
+        marks = input_watermarks(self.spark, inputs)
+        if marks and not reload:
+            check_late_rows(self.table, inputs, self._resolver.change_data_capture)
+
         if reload:
             DEFAULT_LOGGER.warning("force reload", extra={"label": self})
             self.cdc.complete(sql, **context)
@@ -460,6 +483,9 @@ class Gold(BaseJob):
         self._checker.duplicate_key()
         self._checker.duplicate_hash()
         self._checker.duplicate_identity()
+
+        if marks:
+            log_input_watermarks(self.table, marks)
 
     def for_each_run(self, **kwargs: Any) -> None:  # noqa: ANN401 - heterogeneous options bag forwarded through the job run pipeline
         if self._resolver.mode == "invoke":

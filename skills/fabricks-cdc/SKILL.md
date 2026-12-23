@@ -105,6 +105,12 @@ skipping them. With `__source`, the watermark and the target-table
 it also joins the `__key`/`__hash` computation so identical natural
 keys from different feeds don't collide into one row.
 
+A gold SQL job with `mode: update` (scd1/scd2) and no `__source` also guards against this. After each load it logs
+every input table's latest `__valid_from` (or `__timestamp`) in the target's `fabricks.input_watermarks` table
+property. Before the next load, a row above its input's logged value but not above the target watermark arrived late:
+scd2 fails, scd1 warns. A truncate or reload resets the log. Not checked: the first load, silver, notebook jobs,
+`historize_daily`, and inputs with neither column. A late row in a lookup-only input also fails the job.
+
 ## Job Config
 
 ```yaml

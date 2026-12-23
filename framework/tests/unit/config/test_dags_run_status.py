@@ -14,6 +14,7 @@ class _Job:
     """The slice of a job that dags.run touches: `run` either returns or raises `error`."""
 
     error: Exception | None = None
+    step: str = "gold"
 
     def run(self, **_kwargs) -> None:
         if self.error:
@@ -89,3 +90,12 @@ def test_dags_run_does_not_log_skipped_or_warned_for_an_unchanged_warning():
 
     assert status == "stale"
     assert fake_logger.exception.call_args_list == []
+
+
+def test_dags_run_logs_the_step_of_a_job_passed_without_one():
+    # the in-process DAG path calls run(job=...); logs_pivot groups by step, so a missing one orphans the job's logs
+    with patch("fabricks.core.dags.run.LOGGER") as fake_logger:
+        _run_with_mocked_dbutils(_Job())
+
+    steps = {c.kwargs["extra"]["step"] for c in fake_logger.info.call_args_list}
+    assert steps == {"gold"}

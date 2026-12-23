@@ -97,6 +97,9 @@ def run(
             job_error = e
             failed_job_name = _failed_job_name(step, job_id, topic, item)
 
+    # logs_pivot groups by step: a run logged without it never joins its scheduled row
+    step = step or (job.step if job is not None else None)
+
     if schedule_id is None:
         from databricks.sdk.runtime import dbutils
 

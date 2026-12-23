@@ -71,6 +71,13 @@ class BaseStep:
         assert w is not None
         return w
 
+    @cached_property
+    def notebook(self) -> bool:
+        n = self.options.notebook
+        if n is None:
+            n = CONF_RUNTIME.options.notebook
+        return n
+
     def _get_timeout(self, what: str) -> int:
         t = getattr(self.options.timeouts, what, None)
         if t is None:

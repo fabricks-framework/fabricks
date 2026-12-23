@@ -189,6 +189,9 @@ class BaseJob(ABC):
     def spark(self) -> SparkSession:
         return self._resolver.spark
 
+    def isolate_spark_session(self) -> None:
+        self._resolver.isolate_session()
+
     @property
     def qualified_name(self) -> str:
         return self._resolver.qualified_name

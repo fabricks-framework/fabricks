@@ -23,6 +23,23 @@ For the latest releases and detailed changelogs, please visit the [Fabricks Rele
 As of Fabricks 4.1, development is agentic: start with `AGENTS.md` and use
 the locally installed skills it references.
 
+### Upgrade Notes
+
+**Required when upgrading from 4.0.7 - 4.1.6** ([#276](https://github.com/fabricks-framework/fabricks/issues/276)): a
+failed log write could rewrite `fabricks.logs`. After upgrading, run this once in a notebook, with no schedule running.
+It does nothing on a healthy table.
+
+```python
+from fabricks.deploy.tables import repair_table_log
+
+repair_table_log()
+```
+
+Until it has run on a damaged table:
+
+- if the table lost its partitioning, **no error is raised**: each log write replaces all the logs;
+- if `json` is a `STRING` column, log writes fail.
+
 ### Runtime Requirements
 
 [✔] `Fabricks 4.0.0` was successfully tested on Databricks Runtime `16 LTS`.

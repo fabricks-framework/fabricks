@@ -2,15 +2,52 @@ import re
 from typing import Self
 
 from azure.core.exceptions import AzureError
+from delta.exceptions import (
+    ConcurrentAppendException,
+    ConcurrentDeleteDeleteException,
+    ConcurrentDeleteReadException,
+    ConcurrentTransactionException,
+    ConcurrentWriteException,
+    MetadataChangedException,
+    ProtocolChangedException,
+)
+from pyspark.errors import PySparkException
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import expr
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_exception,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+    wait_random_exponential,
+)
 
 from fabricks.context import FABRICKS_STORAGE, SPARK
 from fabricks.core.dags.log import TABLE_LOG_HANDLER
 from fabricks.core.dags.utils import get_connection_info
 from fabricks.metastore.table import Table
 from fabricks.utils.azure_table import AzureTable
+
+DELTA_CONFLICTS = (
+    ConcurrentAppendException,
+    ConcurrentDeleteDeleteException,
+    ConcurrentDeleteReadException,
+    ConcurrentTransactionException,
+    ConcurrentWriteException,
+    MetadataChangedException,
+    ProtocolChangedException,
+)
+# Spark Connect (serverless) never raises the delta.exceptions classes, only their error class or JVM name
+CONNECT_CONFLICT = re.compile(
+    r"DELTA_(CONCURRENT|METADATA_CHANGED|PROTOCOL_CHANGED)|io\.delta\.exceptions\.\w*(Concurrent|Changed)"
+)
+
+
+def _is_conflict(e: BaseException) -> bool:
+    return isinstance(e, DELTA_CONFLICTS) or (
+        isinstance(e, PySparkException) and bool(CONNECT_CONFLICT.search(str(e)))
+    )
 
 
 class BaseDags:
@@ -76,30 +113,29 @@ class BaseDags:
               `Message` as `status`,
               to_timestamp(`Created`, 'dd/MM/yy HH:mm:ss') as `timestamp`,
               from_json(Exception, 'type STRING, message STRING, traceback STRING') as exception,
-              Json as json
+              try_parse_json(Json) as json
             from
               {df}
             """,
             df=df,
         )
 
+    # overwriteSchema would turn the dynamic partition overwrite into a full table replace: retry only conflicts
+    # jitter: processors of one step write the same partition and would otherwise collide again in lockstep
+    @retry(
+        stop=stop_after_attempt(10),
+        wait=wait_random_exponential(multiplier=1, max=10),
+        retry=retry_if_exception(_is_conflict),
+        reraise=True,
+    )
     def write_logs(self, df: DataFrame) -> None:
-        try:
-            (
-                df.write.format("delta")
-                .mode("overwrite")
-                .option("mergeSchema", "true")
-                .option("partitionOverwriteMode", "dynamic")
-                .save(Table("fabricks", "logs").delta_path.string)
-            )
-        except Exception:
-            (
-                df.write.format("delta")
-                .mode("overwrite")
-                .option("overwriteSchema", "true")
-                .option("partitionOverwriteMode", "dynamic")
-                .save(Table("fabricks", "logs").delta_path.string)
-            )
+        (
+            df.write.format("delta")
+            .mode("overwrite")
+            .option("mergeSchema", "true")
+            .option("partitionOverwriteMode", "dynamic")
+            .save(Table("fabricks", "logs").delta_path.string)
+        )
 
     def remove_invalid_characters(self, s: str) -> str:
         return re.sub("[^a-zA-Z0-9]", "", s)
