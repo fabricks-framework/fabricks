@@ -101,10 +101,18 @@ class DagProcessor(BaseDags):
             "target": "table",
         }
 
-    def send(self) -> None:
+    def send(self, receivers: list[threading.Thread] | None = None) -> None:
         with self.get_azure_queue() as queue, self.get_azure_table() as azure_table:
+            # only jobs queued here hold a slot: rows left by a crashed attempt never finish
+            sent: set[str] = set()
             while True:
-                scheduled = self.get_scheduled(azure_table=azure_table)
+                # nobody is left to free a slot, so waiting would only end in the step timeout
+                if receivers is not None and not any(r.is_alive() for r in receivers):
+                    LOGGER.error("every receiver has stopped", extra={"label": str(self.step)})
+                    break
+
+                statuses = azure_table.query(f"PartitionKey eq 'statuses' and Step eq '{self.step}'")
+                scheduled = [s for s in statuses if s.get("Status") == "scheduled"]
                 if len(scheduled) == 0:
                     for _ in range(self.step.workers):
                         queue.send_sentinel()
@@ -112,19 +120,29 @@ class DagProcessor(BaseDags):
                     LOGGER.info("no more job to schedule", extra={"label": str(self.step)})
                     break
 
+                # the queue is FIFO: queue only a few jobs ahead, so a job ready later can still overtake by Rank
+                busy = sum(s.get("JobId") in sent and s.get("Status") in ("waiting", "starting") for s in statuses)
+                free = self.step.workers + 2 - busy
+
+                blocked: set[str] = set()
+                if free > 0:
+                    pending = f"PartitionKey eq 'dependencies' and Step eq '{self.step}' and Status eq 'pending'"
+                    blocked = {d["JobId"] for d in azure_table.query(pending)}
+
                 sorted_scheduled = sorted(scheduled, key=lambda x: x.get("Rank"))
                 for s in sorted_scheduled:
-                    dependencies = azure_table.query(
-                        f"PartitionKey eq 'dependencies' and JobId eq '{s.get('JobId')}' and Status eq 'pending'"
-                    )
+                    if free <= 0:
+                        break
 
-                    if len(dependencies) == 0:
+                    if s.get("JobId") not in blocked:
                         s["Status"] = "waiting"
                         LOGGER.debug("waiting", extra=self.extra(s))
                         azure_table.upsert(s)
                         queue.send(s)
+                        sent.add(s.get("JobId"))
+                        free -= 1
 
-                time.sleep(5)
+                time.sleep(2)
 
     def receive(self) -> None:
         with self.get_azure_queue() as queue, self.get_azure_table() as azure_table:
@@ -215,6 +233,9 @@ class DagProcessor(BaseDags):
 
                     self._propagate_status(azure_table, j.get("JobId"), status)
 
+                else:
+                    time.sleep(2)
+
     def _run_in_process(self, job) -> RunStatus:  # noqa: ANN001
         # dbutils.notebook.run enforces timeouts.job; a bare run() would only be bounded by the step timeout
         outcome: dict = {}
@@ -257,9 +278,6 @@ class DagProcessor(BaseDags):
         scheduled = self.get_scheduled()
 
         if len(scheduled) > 0:
-            sender = threading.Thread(target=self.send, name=f"{str(self.step).capitalize()}Sender", args=())
-            sender.start()
-
             receivers = []
             for i in range(self.step.workers):
                 receiver = threading.Thread(
@@ -267,6 +285,9 @@ class DagProcessor(BaseDags):
                 )
                 receiver.start()
                 receivers.append(receiver)
+
+            sender = threading.Thread(target=self.send, name=f"{str(self.step).capitalize()}Sender", args=(receivers,))
+            sender.start()
 
             sender.join()
             for receiver in receivers:
