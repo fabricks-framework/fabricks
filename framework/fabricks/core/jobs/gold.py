@@ -7,6 +7,7 @@ from typing import Any, Literal, Self
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import expr
 from pyspark.sql.types import Row
+from sqlglot import exp
 
 from fabricks.cdc.nocdc import NoCDC
 from fabricks.context import is_serverless
@@ -19,7 +20,7 @@ from fabricks.metastore.view import create_or_replace_global_temp_view
 from fabricks.models import JobDependency, JobGoldOptions, RegisterOptions, StepGoldConf, StepGoldOptions
 from fabricks.utils.notebook import get_notebook_dependencies
 from fabricks.utils.path.git import GitPath
-from fabricks.utils.sqlglot import fix, get_tables, parse_script
+from fabricks.utils.sqlglot import fix, get_tables, parse_script, parse_script_expressions
 
 _UDF_PATTERN = re.compile(rf"(?<={UDF_PREFIX})\w*(?=\()")
 
@@ -222,8 +223,16 @@ class Gold(BaseJob):
     def _get_sql_dependencies(self) -> list[str]:
         from fabricks.context import Steps
 
+        sql = self.get_sql()
+        statements = parse_script_expressions(sql)
+        # no statement means an unreadable definition, not "no parents": raising keeps the existing edges (#287)
+        if not statements:
+            raise ValueError(f"{self}: no sql statement found, no parents can be derived")
+        if any(isinstance(s, exp.Command) for s in statements):
+            DEFAULT_LOGGER.warning("opaque sql statement, declare its parents explicitly", extra={"label": self})
+
         steps = [str(s) for s in Steps]
-        return get_tables(self.get_sql(), allowed_databases=steps)
+        return get_tables(sql, allowed_databases=steps)
 
     def _notebook_path(self) -> GitPath:
         # option_rules: at most one run invoker when notebook is true

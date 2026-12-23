@@ -95,7 +95,7 @@ def _resolve_deduplication(
 class Processor(Generator):
     def get_data(self, src: AllowedSources, **kwargs: Any) -> DataFrame:  # noqa: ANN401 - heterogeneous options bag forwarded through the cdc query pipeline
         if isinstance(src, DataFrameLike):
-            name = f"{self.qualified_name}__data"
+            name = f"{self.qualified_name}__data{kwargs.get('view_suffix', '')}"
             global_temp_view = create_or_replace_global_temp_view(name, src, uuid=kwargs.get("uuid", False), job=self)
             src = f"select * from {global_temp_view}"
 
@@ -469,11 +469,11 @@ class Processor(Generator):
 
         return context
 
-    def _materialize_current_view(self, environment: Environment, context: dict) -> str:
+    def _materialize_current_view(self, environment: Environment, context: dict, suffix: str = "") -> str:
         # current_view feeds several consumers (rectify, the scd1/scd2 merge-key anti-join), each pruning different
         # columns, which defeats Spark's CTE reuse and re-reads the target once per consumer (issue #202). Cache the
-        # projected rows once under a stable global temp view; lazy, so the scan runs inside the merge query's own job.
-        short_name = f"{self.qualified_name}__current"
+        # projected rows once under a global temp view; lazy, so the scan runs inside the merge query's own job.
+        short_name = f"{self.qualified_name}__current{suffix}"
         sql = fix_sql(environment.get_template("ctes/current.sql.jinja").render(**context))
         # not `uncache table if exists`: a missing global temp view falls through to the default catalog, which
         # fails when that is a disabled hive_metastore; dropping the view also uncaches it
@@ -495,7 +495,9 @@ class Processor(Generator):
             # the queries read `current_view` exactly when `mode == "update"` and
             # `has_rows` -- keep these conditions in sync.
             if context.get("mode") == "update" and context.get("has_rows"):
-                context["current_view"] = self._materialize_current_view(environment, context)
+                context["current_view"] = self._materialize_current_view(
+                    environment, context, kwargs.get("view_suffix", "")
+                )
 
             template = environment.get_template("query.sql.jinja")
 
