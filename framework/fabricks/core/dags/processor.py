@@ -86,7 +86,8 @@ class DagProcessor(BaseDags):
     def send(self) -> None:
         with self.get_azure_queue() as queue, self.get_azure_table() as azure_table:
             while True:
-                scheduled = self.get_scheduled(azure_table=azure_table)
+                statuses = azure_table.query(f"PartitionKey eq 'statuses' and Step eq '{self.step}'")
+                scheduled = [s for s in statuses if s.get("Status") == "scheduled"]
                 if len(scheduled) == 0:
                     for _ in range(self.step.workers):
                         queue.send_sentinel()
@@ -94,8 +95,15 @@ class DagProcessor(BaseDags):
                     LOGGER.info("no more job to schedule", extra={"label": str(self.step)})
                     break
 
+                # the queue is FIFO: queue only a few jobs ahead, so a job ready later can still overtake by Rank
+                busy = sum(s.get("Status") in ("waiting", "starting") for s in statuses)
+                free = self.step.workers + 2 - busy
+
                 sorted_scheduled = sorted(scheduled, key=lambda x: x.get("Rank"))
                 for s in sorted_scheduled:
+                    if free <= 0:
+                        break
+
                     dependencies = azure_table.query(
                         f"PartitionKey eq 'dependencies' and JobId eq '{s.get('JobId')}' and Status eq 'pending'"
                     )
@@ -105,8 +113,9 @@ class DagProcessor(BaseDags):
                         LOGGER.debug("waiting", extra=self.extra(s))
                         azure_table.upsert(s)
                         queue.send(s)
+                        free -= 1
 
-                time.sleep(5)
+                time.sleep(2)
 
     def receive(self) -> None:
         with self.get_azure_queue() as queue, self.get_azure_table() as azure_table:
@@ -196,6 +205,9 @@ class DagProcessor(BaseDags):
                         TABLE_LOG_HANDLER.flush()
 
                     self._propagate_status(azure_table, j.get("JobId"), status)
+
+                else:
+                    time.sleep(2)
 
     def get_scheduled(self, azure_table: AzureTable | None = None) -> list[dict]:
         query = f"PartitionKey eq 'statuses' and Status eq 'scheduled' and Step eq '{self.step}'"
